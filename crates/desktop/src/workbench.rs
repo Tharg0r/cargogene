@@ -1,0 +1,200 @@
+use crate::ui;
+use cargogene_import::{Document, Limits, import};
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+actions!(cargogene, [Open]);
+
+pub struct Workbench {
+    focus: FocusHandle,
+    documents: Vec<Arc<Document>>,
+    selected: Option<usize>,
+    picking: bool,
+    cancel: Option<Arc<AtomicBool>>,
+    status: Option<String>,
+}
+
+fn filename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl Workbench {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            focus,
+            documents: vec![],
+            selected: None,
+            picking: false,
+            cancel: None,
+            status: None,
+        }
+    }
+
+    fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        if self.picking || self.cancel.is_some() {
+            return;
+        }
+        self.picking = true;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |view, cx| {
+            let result = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = view.update(cx, |this, cx| {
+                this.picking = false;
+                match result {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.load(path, cx);
+                        }
+                    }
+                    Err(message) => this.status = Some(message),
+                    Ok(None) => (),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let name = filename(&path);
+        self.status = Some(format!("Opening {name}…"));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        let job = cx
+            .background_executor()
+            .spawn(async move { import(&path, Limits::default(), &cancel) });
+        cx.spawn(async move |view, cx| {
+            let result = job.await;
+            let _ = view.update(cx, |this, cx| {
+                let canceled = this
+                    .cancel
+                    .take()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                this.status = None;
+                if !canceled {
+                    match result {
+                        Ok(doc) => {
+                            let index = this
+                                .documents
+                                .iter()
+                                .position(|item| item.path == doc.path)
+                                .unwrap_or(this.documents.len());
+                            if index == this.documents.len() {
+                                this.documents.push(Arc::new(doc));
+                            } else {
+                                this.documents[index] = Arc::new(doc);
+                            }
+                            this.selected = Some(index);
+                        }
+                        Err(e) => this.status = Some(format!("{name} — {e}")),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let rows = self.documents.iter().enumerate().map(|(index, doc)| {
+            ui::sidebar_row(
+                ("file", index),
+                filename(&doc.path),
+                self.selected == Some(index),
+                cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(index);
+                    cx.notify();
+                }),
+                cx,
+            )
+        });
+        ui::sidebar("files", "Files", rows, cx)
+    }
+}
+
+impl Drop for Workbench {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn document(doc: Arc<Document>, cx: &App) -> impl IntoElement {
+    let name = filename(&doc.path);
+    let record_count = doc.records.len();
+    let metadata = format!("{record_count} records · {} bytes", doc.bytes);
+
+    let records = ui::two_column_table(
+        "records",
+        ["Record", "Length (symbols)"],
+        record_count,
+        move |index| {
+            let record = &doc.records[index];
+            (
+                record.header.clone().into(),
+                record.length.to_string().into(),
+            )
+        },
+        cx,
+    );
+    ui::document_pane(name, metadata, records, cx)
+}
+
+impl Render for Workbench {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.selected.map(|index| &self.documents[index]);
+        let path = selected.map(|doc| doc.path.display().to_string().into());
+
+        ui::surface(cx)
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::open))
+            .when_some(self.status.clone(), |pane, message| {
+                pane.child(ui::status_bar(message, cx).when_some(
+                    self.cancel.clone(),
+                    |bar, cancel| {
+                        bar.child(ui::action_button(
+                            "cancel",
+                            "Cancel",
+                            move |_, _, _| cancel.store(true, Ordering::Relaxed),
+                            cx,
+                        ))
+                    },
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .when_some(selected, |workspace, doc| {
+                        workspace.child(document(doc.clone(), cx))
+                    }),
+            )
+            .child(ui::bottom_bar(path, cx))
+    }
+}
