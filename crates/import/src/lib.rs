@@ -1,5 +1,6 @@
 mod fasta;
 mod format;
+mod genomics;
 mod index;
 mod limits;
 mod package;
@@ -11,6 +12,7 @@ pub use fasta::Record;
 pub use format::Format;
 pub use index::IndexRecord;
 pub use limits::Limits;
+use noodles::sam;
 pub use package::WorkbookPart;
 pub use sequence::{
     Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
@@ -54,6 +56,8 @@ pub enum Entry {
     SheetTableNames(Vec<String>),
     SheetValues(calamine::Range<calamine::Data>),
     SheetFormulas(calamine::Range<String>),
+    AlignmentHeader(sam::Header),
+    Alignment(sam::alignment::RecordBuf),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -144,6 +148,7 @@ impl Document {
             Format::Csv | Format::Tsv | Format::Workbook => {
                 tables::scan(&self.source, self.limits, cancel, emit)?
             }
+            Format::Sam | Format::Bam => genomics::scan(&self.source, cancel, emit)?,
         }
         Ok(Vec::new())
     }

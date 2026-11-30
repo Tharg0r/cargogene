@@ -1,7 +1,8 @@
 use cargogene_import::{Entry, Format, Limits, import};
 use flate2::{Compression, write::GzEncoder};
+use noodles::{bam, sam};
 use std::{
-    fs,
+    fs::{self, File},
     io::{self, Read, Write},
     path::PathBuf,
     sync::atomic::AtomicBool,
@@ -234,6 +235,37 @@ fn xlsx_preserves_cell_types_formulas_and_merges() {
     } if formula == "2*3"))
     );
     assert!(entries.iter().any(|entry| matches!(entry, Entry::SheetMerges(ranges) if ranges[0].start == (0,0) && ranges[0].end == (0,1))));
+}
+
+#[test]
+fn alignments_keep_sequences_cigar_and_auxiliary_fields() {
+    let raw = b"@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:sq0\tLN:20\n@CO\ttest comment\nread\t16\tsq0\t2\t60\t2M1I1M\t*\t0\t0\tACGT\tIIII\tNM:i:1\tXA:B:i,1,-2\n";
+    let dir = TempDir::new().unwrap();
+    let mut sam = sam::io::Reader::new(&raw[..]);
+    let header = sam.read_header().unwrap();
+    let record = sam.records().next().unwrap().unwrap();
+    let bam_path = dir.path().join("in.bam");
+    let mut writer = bam::io::Writer::new(File::create(&bam_path).unwrap());
+    writer.write_header(&header).unwrap();
+    sam::alignment::io::Write::write_alignment_record(&mut writer, &header, &record).unwrap();
+    writer.try_finish().unwrap();
+    for (path, format) in [
+        (write(&dir, "in.sam", raw), Format::Sam),
+        (bam_path, Format::Bam),
+    ] {
+        let entries = inspect_path(path, format);
+        assert!(
+            matches!(&entries[0], Entry::AlignmentHeader(header) if header.comments().len() == 1)
+        );
+        let Entry::Alignment(record) = &entries[1] else {
+            panic!("Expected an alignment.")
+        };
+        assert!(record.flags().is_reverse_complemented());
+        assert_eq!(usize::from(record.alignment_start().unwrap()), 2);
+        assert_eq!(record.sequence().as_ref(), b"ACGT");
+        assert_eq!(record.quality_scores().as_ref(), &[40; 4]);
+        assert_eq!(record.data().len(), 2);
+    }
 }
 
 #[test]

@@ -14,6 +14,7 @@ pub(crate) struct Source {
     raw: NamedTempFile,
     decoded: Option<NamedTempFile>,
     decoded_bytes: u64,
+    gzip: bool,
     pub format: Format,
     pub bytes: u64,
     pub revision: [u8; 32],
@@ -46,7 +47,7 @@ impl Source {
         }
         let format =
             Format::detect(path, &prefix).ok_or_else(|| invalid("Unknown file format."))?;
-        let (decoded, decoded_bytes) = if compressed {
+        let (decoded, decoded_bytes) = if compressed && !matches!(format, Format::Bam) {
             let mut output = NamedTempFile::new()?;
             let length = copy(
                 MultiGzDecoder::new(BufReader::new(raw.reopen()?)),
@@ -63,6 +64,7 @@ impl Source {
             raw,
             decoded,
             decoded_bytes,
+            gzip: compressed,
             bytes,
             revision,
             format,
@@ -74,6 +76,10 @@ impl Source {
             64 * 1024,
             self.decoded.as_ref().unwrap_or(&self.raw).reopen()?,
         ))
+    }
+
+    pub fn is_gzip(&self) -> bool {
+        self.gzip
     }
 
     pub fn decoded_bytes(&self) -> u64 {

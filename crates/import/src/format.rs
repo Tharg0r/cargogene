@@ -9,6 +9,8 @@ pub enum Format {
     Csv,
     Tsv,
     Workbook,
+    Sam,
+    Bam,
 }
 
 impl Format {
@@ -21,6 +23,8 @@ impl Format {
             Self::Csv => "CSV",
             Self::Tsv => "TSV",
             Self::Workbook => "Spreadsheet",
+            Self::Sam => "SAM",
+            Self::Bam => "BAM",
         }
     }
 
@@ -32,7 +36,7 @@ impl Format {
             .or_else(|| name.strip_suffix(".bgzf"))
             .unwrap_or(&name);
         let suffix = name.rsplit_once('.').map(|(_, ext)| ext);
-        let magic: &[(&[u8], Self)] = &[];
+        let magic: &[(&[u8], Self)] = &[(b"BAM\x01", Self::Bam)];
         if let Some((_, format)) = magic.iter().find(|(magic, _)| prefix.starts_with(magic)) {
             return Some(*format);
         }
@@ -45,6 +49,8 @@ impl Format {
                 "csv" => Self::Csv,
                 "tsv" | "tab" => Self::Tsv,
                 "xls" | "xla" | "xlsx" | "xlsm" | "xlsb" | "xlam" | "ods" => Self::Workbook,
+                "sam" => Self::Sam,
+                "bam" => Self::Bam,
                 _ => return None,
             })
         });
@@ -63,6 +69,8 @@ impl Format {
         for (signature, format) in [
             (&b"LOCUS       "[..], Self::GenBank),
             (b"ID   ", Self::Embl),
+            (b"@HD\t", Self::Sam),
+            (b"@SQ\t", Self::Sam),
         ] {
             if text.starts_with(signature) {
                 return Some(format);
