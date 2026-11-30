@@ -3,7 +3,7 @@ extern crate gpui_kit as gpui;
 mod ui;
 mod workbench;
 use gpui::*;
-use workbench::{Open, Workbench};
+use workbench::{Open, OpenCramWithReference, Workbench};
 
 actions!(cargogene, [Quit]);
 
@@ -21,7 +21,10 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus([
             Menu::new("cargogene").items([MenuItem::action("Quit cargogene", Quit)]),
-            Menu::new("File").items([MenuItem::action("Open…", Open)]),
+            Menu::new("File").items([
+                MenuItem::action("Open…", Open),
+                MenuItem::action("Open CRAM with Reference…", OpenCramWithReference),
+            ]),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

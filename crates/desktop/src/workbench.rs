@@ -1,16 +1,16 @@
 use crate::ui;
-use cargogene_import::{Document, Limits, import};
+use cargogene_import::{Document, Format, Limits, import, import_cram};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-actions!(cargogene, [Open]);
+actions!(cargogene, [Open, OpenCramWithReference]);
 
 pub struct Workbench {
     focus: FocusHandle,
@@ -43,29 +43,58 @@ impl Workbench {
     }
 
     fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        self.pick_file(false, cx);
+    }
+
+    fn open_cram_with_reference(
+        &mut self,
+        _: &OpenCramWithReference,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_file(true, cx);
+    }
+
+    fn pick_file(&mut self, with_reference: bool, cx: &mut Context<Self>) {
         if self.picking || self.cancel.is_some() {
             return;
         }
         self.picking = true;
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+        let prompt = with_reference.then(|| "Select a CRAM file".into());
+        let picker = cx.prompt_for_paths(file_prompt(prompt));
         cx.spawn(async move |view, cx| {
-            let result = picker
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()));
+            let result = async {
+                let paths = picker
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                let reference = if with_reference {
+                    let picker = cx.update(|cx| {
+                        cx.prompt_for_paths(file_prompt(Some(
+                            "Select a FASTA reference with a .fai index".into(),
+                        )))
+                    });
+                    let paths = picker
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
+                    let Some(reference) = paths.and_then(|paths| paths.into_iter().next()) else {
+                        return Ok(None);
+                    };
+                    Some(reference)
+                } else {
+                    None
+                };
+                Ok(Some((path, reference)))
+            }
+            .await;
             let _ = view.update(cx, |this, cx| {
                 this.picking = false;
                 match result {
-                    Ok(Some(paths)) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.load(path, cx);
-                        }
-                    }
+                    Ok(Some((path, reference))) => this.load(path, reference, cx),
                     Err(message) => this.status = Some(message),
                     Ok(None) => (),
                 }
@@ -75,14 +104,18 @@ impl Workbench {
         .detach();
     }
 
-    fn load(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+    fn load(&mut self, path: PathBuf, reference: Option<PathBuf>, cx: &mut Context<Self>) {
         let name = filename(&path);
         self.status = Some(format!("Opening {name}…"));
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
-        let job = cx
-            .background_executor()
-            .spawn(async move { import(&path, Limits::default(), &cancel) });
+        let job = cx.background_executor().spawn(async move {
+            let limits = Limits::default();
+            match reference {
+                Some(reference) => import_cram(&path, &reference, limits, &cancel),
+                None => import(&path, limits, &cancel),
+            }
+        });
         cx.spawn(async move |view, cx| {
             let result = job.await;
             let _ = view.update(cx, |this, cx| {
@@ -140,8 +173,21 @@ impl Drop for Workbench {
     }
 }
 
+fn file_prompt(prompt: Option<SharedString>) -> PathPromptOptions {
+    PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt,
+    }
+}
+
 fn document(doc: Arc<Document>, cx: &App) -> impl IntoElement {
     let name = filename(&doc.path);
+    if doc.format != Format::Fasta {
+        let metadata = format!("{} · {} bytes", doc.format.name(), doc.bytes);
+        return ui::document_pane(name, metadata, div(), cx).into_any_element();
+    }
     let record_count = doc.records.len();
     let metadata = format!("{record_count} records · {} bytes", doc.bytes);
 
@@ -158,7 +204,7 @@ fn document(doc: Arc<Document>, cx: &App) -> impl IntoElement {
         },
         cx,
     );
-    ui::document_pane(name, metadata, records, cx)
+    ui::document_pane(name, metadata, records, cx).into_any_element()
 }
 
 impl Render for Workbench {
@@ -172,6 +218,7 @@ impl Render for Workbench {
             .flex_col()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open))
+            .on_action(cx.listener(Self::open_cram_with_reference))
             .when_some(self.status.clone(), |pane, message| {
                 pane.child(ui::status_bar(message, cx).when_some(
                     self.cancel.clone(),
