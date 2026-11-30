@@ -1,3 +1,5 @@
+mod bounded_bam;
+
 use noodles::{bam, bcf, cram, fasta, sam, vcf};
 use std::{
     io::{self, BufRead, Read},
@@ -23,13 +25,14 @@ pub(crate) fn scan(
         }
         Format::Bam => {
             if source.is_gzip() {
-                let mut reader = bam::io::Reader::new(input);
-                let header = reader.read_header()?;
-                alignments(&header, reader.records(), cancel, emit)
+                bounded_bam::scan(
+                    bam::io::Reader::new(input).into_inner(),
+                    limits,
+                    cancel,
+                    emit,
+                )
             } else {
-                let mut reader = bam::io::Reader::from(input);
-                let header = reader.read_header()?;
-                alignments(&header, reader.records(), cancel, emit)
+                bounded_bam::scan(input, limits, cancel, emit)
             }
         }
         Format::Cram => {

@@ -272,6 +272,72 @@ fn alignments_keep_sequences_cigar_and_auxiliary_fields() {
 }
 
 #[test]
+fn bam_checks_declared_sizes_in_raw_and_bgzf_streams() {
+    let dir = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    let raw = b"@HD\tVN:1.6\n@SQ\tSN:sq0\tLN:20\nread\t0\tsq0\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\n";
+    let mut reader = sam::io::Reader::new(&raw[..]);
+    let header = reader.read_header().unwrap();
+    let record = reader.records().next().unwrap().unwrap();
+    let mut writer = bam::io::Writer::from(Vec::new());
+    writer.write_header(&header).unwrap();
+    sam::alignment::io::Write::write_alignment_record(&mut writer, &header, &record).unwrap();
+    let valid = writer.into_inner();
+    let text_size = u32::from_le_bytes(valid[4..8].try_into().unwrap()) as usize;
+    let name_offset = 8 + text_size + 4;
+    let name_size =
+        u32::from_le_bytes(valid[name_offset..name_offset + 4].try_into().unwrap()) as usize;
+    let record_offset = name_offset + 4 + name_size + 4;
+    let record_size =
+        u32::from_le_bytes(valid[record_offset..record_offset + 4].try_into().unwrap()) as usize;
+    let limits = Limits {
+        header_bytes: b"@SQ\tSN:sq0\tLN:20".len(),
+        total_header_bytes: text_size + 8 + name_size,
+        item_bytes: record_size,
+        ..Limits::default()
+    };
+
+    for (offset, expected) in [
+        (4, "header size limit"),
+        (name_offset, "header size limit"),
+        (record_offset, "item size limit"),
+    ] {
+        let mut oversized = valid[..offset].to_vec();
+        oversized.extend_from_slice(&4096u32.to_le_bytes());
+        let mut bgzf = bam::io::Writer::new(Vec::new()).into_inner();
+        bgzf.write_all(&oversized).unwrap();
+        for (name, data) in [
+            ("oversized.bam", oversized),
+            ("oversized.bam.bgz", bgzf.finish().unwrap()),
+        ] {
+            let path = write(&dir, name, &data);
+            let error = import(&path, limits, &cancel).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(expected), "{name}: {error}");
+        }
+    }
+
+    let mut bgzf = bam::io::Writer::new(Vec::new()).into_inner();
+    bgzf.write_all(&valid).unwrap();
+    for (name, data) in [
+        ("exact.bam", valid),
+        ("exact.bam.bgz", bgzf.finish().unwrap()),
+    ] {
+        let path = write(&dir, name, &data);
+        assert!(import(&path, limits, &cancel).is_ok(), "{name}");
+        let smaller = Limits {
+            header_bytes: limits.header_bytes - 1,
+            ..limits
+        };
+        let error = import(&path, smaller, &cancel).err().unwrap();
+        assert!(
+            error.to_string().contains("header size limit"),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
 fn sam_and_vcf_enforce_header_and_record_limits() {
     let dir = TempDir::new().unwrap();
     let cancel = AtomicBool::new(false);
