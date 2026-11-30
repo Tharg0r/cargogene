@@ -14,6 +14,25 @@ fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
+fn inspect(name: &str, bytes: &[u8], format: Format) -> Vec<Entry> {
+    let dir = TempDir::new().unwrap();
+    inspect_path(write(&dir, name, bytes), format)
+}
+
+fn inspect_path(path: PathBuf, format: Format) -> Vec<Entry> {
+    let cancel = AtomicBool::new(false);
+    let doc = import(&path, Limits::default(), &cancel)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(doc.format, format);
+    let mut entries = Vec::new();
+    doc.visit(&cancel, |entry| {
+        entries.push(entry);
+        Ok(())
+    })
+    .unwrap();
+    entries
+}
+
 #[test]
 fn original_snapshot_and_indexed_fasta_are_stable() {
     let dir = TempDir::new().unwrap();
@@ -117,4 +136,48 @@ fn rejects_truncated_reads_and_honors_cancel_before_open() {
             .kind(),
         io::ErrorKind::Interrupted
     );
+}
+
+#[test]
+fn annotated_sequences_retain_metadata_and_compound_locations() {
+    let genbank = b"LOCUS       sample                     8 bp    DNA     circular PLN 01-JAN-2000\nDEFINITION  Sample.\nACCESSION   C00001\nVERSION     C00001.1\nFEATURES             Location/Qualifiers\n     misc_feature    complement(join(7..8,1..3))\n                     /pseudo\n                     /note=\"first\n                     /second\"\nORIGIN\n        1 acgtnrya\n//\n";
+    let embl = b"ID   C00001; SV 1; circular; genomic DNA; STD; PLN; 8 BP.\nXX\nAC   C00001;\nFH   Key             Location/Qualifiers\nFT   misc_feature    complement(join(7..8,1..3))\nFT                   /pseudo\nFT                   /note=\"first\nFT                   /second\"\nSQ   Sequence 8 BP;\n     acgtnrya                                                               8\n//\n";
+    for (name, bytes, format) in [
+        ("sample.gb", &genbank[..], Format::GenBank),
+        ("sample.embl", &embl[..], Format::Embl),
+    ] {
+        let entries = inspect(name, bytes, format);
+        let record = entries
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::AnnotatedSequence(record) => Some(record),
+                _ => None,
+            })
+            .expect("Expected an annotated record.");
+        assert!(entries.iter().any(
+            |entry| matches!(entry, Entry::AnnotatedSymbols(symbols) if symbols == b"acgtnrya")
+        ));
+        assert!(record.sections[0].lines[0].contains("circular"));
+        assert_eq!(record.sequence_length, 8);
+        assert_eq!(
+            record.header.topology,
+            Some(cargogene_import::Topology::Circular)
+        );
+        let feature = &record.features[0];
+        assert_eq!(feature.kind, "misc_feature");
+        assert_eq!(feature.location, "complement(join(7..8,1..3))");
+        let Some(gb_io::seq::Location::Complement(location)) = &feature.parsed_location else {
+            panic!("Expected the reverse strand.")
+        };
+        let gb_io::seq::Location::Join(parts) = location.as_ref() else {
+            panic!("Expected a compound location.")
+        };
+        assert_eq!(parts[0].find_bounds().unwrap(), (6, 8));
+        assert_eq!(parts[1].find_bounds().unwrap(), (0, 3));
+        assert_eq!(feature.qualifiers[0].value, None);
+        assert_eq!(
+            feature.qualifiers[1].value.as_deref(),
+            Some("\"first\n/second\"")
+        );
+    }
 }

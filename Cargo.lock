@@ -757,6 +757,7 @@ name = "cargogene-import"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "gb-io",
  "noodles",
  "sha2 0.11.2",
  "tempfile",
@@ -848,6 +849,12 @@ dependencies = [
  "inout",
  "zeroize",
 ]
+
+[[package]]
+name = "circular"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0fc239e0f6cb375d2402d48afb92f76f5404fd1df208a41930ec81eda078bea"
 
 [[package]]
 name = "cocoa"
@@ -1839,6 +1846,19 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gb-io"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98e6430fd1aab1f2586f8ad0ef27151bee96d5adcda39b39054fc4ce9c72d08a"
+dependencies = [
+ "circular",
+ "itertools 0.14.0",
+ "log",
+ "nom",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

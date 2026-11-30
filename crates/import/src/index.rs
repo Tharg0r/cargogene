@@ -104,6 +104,7 @@ impl SequenceIndex {
         match source.format {
             Format::Fasta => actual.verify_fasta(source, &ordered, cancel)?,
             Format::Fastq => actual.verify_fastq(source, &ordered, limits, cancel)?,
+            _ => return Err(invalid("Expected a FASTA or FASTQ file.")),
         }
         Ok(actual)
     }

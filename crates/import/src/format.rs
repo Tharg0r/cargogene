@@ -4,6 +4,8 @@ use std::path::Path;
 pub enum Format {
     Fasta,
     Fastq,
+    GenBank,
+    Embl,
 }
 
 impl Format {
@@ -11,6 +13,8 @@ impl Format {
         match self {
             Self::Fasta => "FASTA",
             Self::Fastq => "FASTQ",
+            Self::GenBank => "GenBank",
+            Self::Embl => "EMBL",
         }
     }
 
@@ -30,6 +34,8 @@ impl Format {
             Some(match ext {
                 "fa" | "fasta" | "fna" | "ffn" | "faa" | "frn" => Self::Fasta,
                 "fq" | "fastq" => Self::Fastq,
+                "gb" | "gbk" | "gbff" | "genbank" => Self::GenBank,
+                "embl" => Self::Embl,
                 _ => return None,
             })
         });
@@ -40,6 +46,15 @@ impl Format {
         if text.first() == Some(&b'>') {
             return Some(Self::Fasta);
         }
+        for (signature, format) in [
+            (&b"LOCUS       "[..], Self::GenBank),
+            (b"ID   ", Self::Embl),
+        ] {
+            if text.starts_with(signature) {
+                return Some(format);
+            }
+        }
+
         None
     }
 }

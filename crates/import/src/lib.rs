@@ -9,7 +9,9 @@ pub use fasta::Record;
 pub use format::Format;
 pub use index::IndexRecord;
 pub use limits::Limits;
-pub use sequence::ReadRecord;
+pub use sequence::{
+    Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
+};
 use source::Source;
 use std::{
     fs::File,
@@ -23,6 +25,9 @@ pub enum Entry {
     FastaHeader(String),
     FastaSymbols(Vec<u8>),
     Fastq(ReadRecord),
+    AnnotatedHeader(FlatHeader),
+    AnnotatedSymbols(Vec<u8>),
+    AnnotatedSequence(FlatRecord),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -94,7 +99,9 @@ impl Document {
         check_cancel(cancel)?;
         match self.format {
             Format::Fasta => return fasta::scan(self.source.reader()?, self.limits, cancel, emit),
-            Format::Fastq => sequence::scan(&self.source, self.limits, cancel, emit)?,
+            Format::Fastq | Format::GenBank | Format::Embl => {
+                sequence::scan(&self.source, self.limits, cancel, emit)?
+            }
         }
         Ok(Vec::new())
     }
