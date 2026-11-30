@@ -1,6 +1,9 @@
 use cargogene_import::{Entry, Format, Limits, import, import_cram};
 use flate2::{Compression, write::GzEncoder};
-use noodles::{bam, cram, fasta, sam};
+use noodles::{
+    bam, bcf, cram, fasta, sam, vcf,
+    vcf::variant::record::{Info, Samples},
+};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -303,6 +306,30 @@ fn cram_import_resolves_an_explicit_indexed_reference() {
     })
     .unwrap();
     assert_eq!(reads, 1);
+}
+
+#[test]
+fn vcf_and_bcf_preserve_info_filters_and_genotypes() {
+    let raw = b"##fileformat=VCFv4.3\n##contig=<ID=sq0,length=100>\n##INFO=<ID=DP,Number=1,Type=Integer,Description=\"Depth\">\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts1\ts2\nsq0\t2\tid1\tA\tT,G\t17\tPASS\tDP=12\tGT\t1|2\t./.\n";
+    let dir = TempDir::new().unwrap();
+    let mut reader = vcf::io::Reader::new(&raw[..]);
+    let header = reader.read_header().unwrap();
+    let record = reader.records().next().unwrap().unwrap();
+    let path = dir.path().join("in.bcf");
+    let mut writer = bcf::io::Writer::new(File::create(&path).unwrap());
+    writer.write_header(&header).unwrap();
+    vcf::variant::io::Write::write_variant_record(&mut writer, &header, &record).unwrap();
+    writer.try_finish().unwrap();
+    let vcf = inspect("in.vcf", raw, Format::Vcf);
+    let bcf = inspect_path(path, Format::Bcf);
+    let (Entry::Variant(a), Entry::Variant(b)) = (&vcf[1], &bcf[1]) else {
+        panic!("Expected variants.")
+    };
+    assert_eq!(a, b);
+    assert_eq!(a.reference_bases(), "A");
+    assert_eq!(a.info().len(), 1);
+    assert_eq!(a.samples().len(), 2);
+    assert_eq!(usize::from(a.variant_start().unwrap()), 2);
 }
 
 #[test]

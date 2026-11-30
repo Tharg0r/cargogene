@@ -12,6 +12,8 @@ pub enum Format {
     Sam,
     Bam,
     Cram,
+    Vcf,
+    Bcf,
 }
 
 impl Format {
@@ -27,6 +29,8 @@ impl Format {
             Self::Sam => "SAM",
             Self::Bam => "BAM",
             Self::Cram => "CRAM",
+            Self::Vcf => "VCF",
+            Self::Bcf => "BCF",
         }
     }
 
@@ -38,7 +42,11 @@ impl Format {
             .or_else(|| name.strip_suffix(".bgzf"))
             .unwrap_or(&name);
         let suffix = name.rsplit_once('.').map(|(_, ext)| ext);
-        let magic: &[(&[u8], Self)] = &[(b"BAM\x01", Self::Bam), (b"CRAM", Self::Cram)];
+        let magic: &[(&[u8], Self)] = &[
+            (b"BAM\x01", Self::Bam),
+            (b"BCF\x02", Self::Bcf),
+            (b"CRAM", Self::Cram),
+        ];
         if let Some((_, format)) = magic.iter().find(|(magic, _)| prefix.starts_with(magic)) {
             return Some(*format);
         }
@@ -54,6 +62,8 @@ impl Format {
                 "sam" => Self::Sam,
                 "bam" => Self::Bam,
                 "cram" => Self::Cram,
+                "vcf" => Self::Vcf,
+                "bcf" => Self::Bcf,
                 _ => return None,
             })
         });
@@ -72,6 +82,7 @@ impl Format {
         for (signature, format) in [
             (&b"LOCUS       "[..], Self::GenBank),
             (b"ID   ", Self::Embl),
+            (b"##fileformat=VCF", Self::Vcf),
             (b"@HD\t", Self::Sam),
             (b"@SQ\t", Self::Sam),
         ] {

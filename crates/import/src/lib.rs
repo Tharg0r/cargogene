@@ -12,7 +12,7 @@ pub use fasta::Record;
 pub use format::Format;
 pub use index::IndexRecord;
 pub use limits::Limits;
-use noodles::{cram, fasta as indexed_fasta, sam};
+use noodles::{cram, fasta as indexed_fasta, sam, vcf};
 pub use package::WorkbookPart;
 pub use sequence::{
     Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
@@ -59,6 +59,8 @@ pub enum Entry {
     AlignmentHeader(sam::Header),
     CramDefinition(cram::FileDefinition),
     Alignment(sam::alignment::RecordBuf),
+    VariantHeader(vcf::Header),
+    Variant(vcf::variant::RecordBuf),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -153,7 +155,7 @@ impl Document {
             Format::Csv | Format::Tsv | Format::Workbook => {
                 tables::scan(&self.source, self.limits, cancel, emit)?
             }
-            Format::Sam | Format::Bam | Format::Cram => genomics::scan(
+            Format::Sam | Format::Bam | Format::Cram | Format::Vcf | Format::Bcf => genomics::scan(
                 &self.source,
                 cancel,
                 self.reference.as_ref(),

@@ -1,4 +1,4 @@
-use noodles::{bam, cram, fasta, sam};
+use noodles::{bam, bcf, cram, fasta, sam, vcf};
 use std::{io, sync::atomic::AtomicBool};
 
 use crate::{Emit, Entry, Format, check_cancel, source::Source};
@@ -44,6 +44,22 @@ pub(crate) fn scan(
             let header = reader.read_file_header()?;
             alignments(&header, reader.records(&header), cancel, emit)
         }
+        Format::Vcf => {
+            let mut reader = vcf::io::Reader::new(input);
+            let header = reader.read_header()?;
+            variants(&header, reader.records(), cancel, emit)
+        }
+        Format::Bcf => {
+            if source.is_gzip() {
+                let mut reader = bcf::io::Reader::new(input);
+                let header = reader.read_header()?;
+                variants(&header, reader.records(), cancel, emit)
+            } else {
+                let mut reader = bcf::io::Reader::from(input);
+                let header = reader.read_header()?;
+                variants(&header, reader.records(), cancel, emit)
+            }
+        }
         _ => unreachable!(),
     }
 }
@@ -59,6 +75,21 @@ fn alignments<R: sam::alignment::Record>(
         check_cancel(cancel)?;
         let record = sam::alignment::RecordBuf::try_from_alignment_record(header, &record?)?;
         emit(Entry::Alignment(record))?;
+    }
+    Ok(())
+}
+
+fn variants<R: vcf::variant::Record>(
+    header: &vcf::Header,
+    records: impl Iterator<Item = io::Result<R>>,
+    cancel: &AtomicBool,
+    emit: &mut Emit,
+) -> io::Result<()> {
+    emit(Entry::VariantHeader(header.clone()))?;
+    for record in records {
+        check_cancel(cancel)?;
+        let record = vcf::variant::RecordBuf::try_from_variant_record(header, &record?)?;
+        emit(Entry::Variant(record))?;
     }
     Ok(())
 }

@@ -47,7 +47,8 @@ impl Source {
         }
         let format =
             Format::detect(path, &prefix).ok_or_else(|| invalid("Unknown file format."))?;
-        let (decoded, decoded_bytes) = if compressed && !matches!(format, Format::Bam) {
+        let (decoded, decoded_bytes) = if compressed && !matches!(format, Format::Bam | Format::Bcf)
+        {
             let mut output = NamedTempFile::new()?;
             let length = copy(
                 MultiGzDecoder::new(BufReader::new(raw.reopen()?)),
