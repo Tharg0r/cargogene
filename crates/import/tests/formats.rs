@@ -1,4 +1,4 @@
-use cargogene_import::{Entry, Format, Limits, Token, import, import_cram};
+use cargogene_import::{AbifValue, Entry, Format, Limits, Token, import, import_cram};
 use flate2::{Compression, write::GzEncoder};
 use noodles::{
     bam, bcf, cram, fasta, sam, vcf,
@@ -393,6 +393,74 @@ fn nexus_and_newick_keep_comments_translations_and_other_blocks() {
         && statement.tokens.contains(&Token::Word("MATRIX".into()))
         && statement.tokens.iter().filter(|t| **t == Token::LineBreak).count() >= 3))
     );
+}
+
+#[test]
+fn chromatograms_preserve_directory_metadata_and_trace_values() {
+    let mut abif = vec![0; 96];
+    abif[..4].copy_from_slice(b"ABIF");
+    abif[4..6].copy_from_slice(&101u16.to_be_bytes());
+    abif[6..10].copy_from_slice(b"tdir");
+    put(&mut abif, 18, 2);
+    put(&mut abif, 22, 56);
+    put(&mut abif, 26, 34);
+    abif[34..38].copy_from_slice(b"PBAS");
+    abif[42..44].copy_from_slice(&2u16.to_be_bytes());
+    put(&mut abif, 46, 4);
+    put(&mut abif, 50, 4);
+    abif[54..58].copy_from_slice(b"AcgN");
+    abif[62..66].copy_from_slice(b"DATA");
+    abif[70..72].copy_from_slice(&4u16.to_be_bytes());
+    put(&mut abif, 74, 3);
+    put(&mut abif, 78, 6);
+    put(&mut abif, 82, 90);
+    abif[90..].copy_from_slice(&[0, 10, 0xff, 0xfe, 1, 0]);
+    let entries = inspect("trace.ab1", &abif, Format::Abif);
+    assert!(matches!(
+        &entries[0],
+        Entry::AbifHeader { version: 101, .. }
+    ));
+    assert!(
+        matches!(&entries[1], Entry::AbifField { field, value: AbifValue::Characters(value) } if field.tag == *b"PBAS" && value == b"AcgN")
+    );
+    assert!(
+        matches!(&entries[2], Entry::AbifField { value: AbifValue::Shorts(samples), .. } if samples == &[10, -2, 256])
+    );
+
+    for planar in [false, true] {
+        let mut scf = vec![0; 128];
+        scf[..4].copy_from_slice(b".scf");
+        put(&mut scf, 4, 3);
+        put(&mut scf, 8, 128);
+        put(&mut scf, 12, 1);
+        put(&mut scf, 24, 140);
+        put(&mut scf, 28, 5);
+        put(&mut scf, 32, 152);
+        scf[36..40].copy_from_slice(if planar { b"3.00" } else { b"2.00" });
+        put(&mut scf, 40, 1);
+        put(&mut scf, 48, 2);
+        put(&mut scf, 52, 157);
+        scf.extend_from_slice(if planar {
+            &[250, 16, 248, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        } else {
+            &[250, 0, 0, 0, 4, 0, 0, 0, 6, 0, 0, 0]
+        });
+        scf.extend([0, 0, 0, 2, 40, 10, 20, 30, b'R', 1, 2, 3]);
+        scf.extend(b"X=Y\n\0");
+        scf.extend([1, 2]);
+        let entries = inspect("trace.scf", &scf, Format::Scf);
+        assert!(
+            matches!(&entries[1], Entry::ScfTrace { base: b'A', samples } if samples == &[250, 4, 6])
+        );
+        assert!(
+            matches!(&entries[5], Entry::ScfBase(base) if base.peak_index == 2 && base.probabilities == [40,10,20,30] && base.symbol == b'R')
+        );
+        assert!(matches!(&entries[7], Entry::ScfPrivate(bytes) if bytes == &[1, 2]));
+    }
+}
+
+fn put(data: &mut [u8], offset: usize, value: u32) {
+    data[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
 }
 
 #[test]

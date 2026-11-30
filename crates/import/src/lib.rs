@@ -10,6 +10,7 @@ mod phylogeny;
 mod sequence;
 mod source;
 mod tables;
+mod trace;
 
 pub use coverage::{BedRecord, Coverage, CoverageZoom};
 pub use fasta::Record;
@@ -30,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+pub use trace::{AbifDirectoryEntry, AbifValue, ScfBase, ScfHeader};
 
 #[non_exhaustive]
 pub enum Entry {
@@ -76,6 +78,22 @@ pub enum Entry {
     CoverageZoom(CoverageZoom),
     BigWigInfo(bigtools::BBIFileInfo),
     BigWigSummary(bigtools::Summary),
+    AbifHeader {
+        version: u16,
+        directory: AbifDirectoryEntry,
+    },
+    AbifField {
+        field: AbifDirectoryEntry,
+        value: AbifValue,
+    },
+    ScfHeader(ScfHeader),
+    ScfTrace {
+        base: u8,
+        samples: Vec<u16>,
+    },
+    ScfBase(ScfBase),
+    ScfComments(Vec<u8>),
+    ScfPrivate(Vec<u8>),
     Tree(Tree),
     TreeStatement(Statement),
     TreeTranslation(NexusTranslation),
@@ -187,6 +205,7 @@ impl Document {
             Format::Bed | Format::BedGraph | Format::Wig | Format::BigWig => {
                 coverage::scan(&self.source, self.limits, cancel, emit)?
             }
+            Format::Abif | Format::Scf => trace::scan(&self.source, self.limits, cancel, emit)?,
         }
         Ok(Vec::new())
     }
