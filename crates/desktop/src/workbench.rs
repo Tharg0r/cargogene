@@ -1,5 +1,5 @@
 use crate::ui;
-use cargogene_import::{Document, Limits, import};
+use cargogene_import::{Document, Format, Limits, import};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::{
@@ -142,6 +142,10 @@ impl Drop for Workbench {
 
 fn document(doc: Arc<Document>, cx: &App) -> impl IntoElement {
     let name = filename(&doc.path);
+    if doc.format != Format::Fasta {
+        let metadata = format!("{} · {} bytes", doc.format.name(), doc.bytes);
+        return ui::document_pane(name, metadata, div(), cx).into_any_element();
+    }
     let record_count = doc.records.len();
     let metadata = format!("{record_count} records · {} bytes", doc.bytes);
 
@@ -158,7 +162,7 @@ fn document(doc: Arc<Document>, cx: &App) -> impl IntoElement {
         },
         cx,
     );
-    ui::document_pane(name, metadata, records, cx)
+    ui::document_pane(name, metadata, records, cx).into_any_element()
 }
 
 impl Render for Workbench {

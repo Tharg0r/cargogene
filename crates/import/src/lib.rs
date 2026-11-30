@@ -1,11 +1,13 @@
 mod fasta;
 mod format;
 mod limits;
+mod sequence;
 mod source;
 
 pub use fasta::Record;
 pub use format::Format;
 pub use limits::Limits;
+pub use sequence::ReadRecord;
 use source::Source;
 use std::{
     fs::File,
@@ -18,6 +20,7 @@ use std::{
 pub enum Entry {
     FastaHeader(String),
     FastaSymbols(Vec<u8>),
+    Fastq(ReadRecord),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -48,7 +51,11 @@ impl Document {
 
     fn scan(&self, cancel: &AtomicBool, emit: &mut Emit) -> io::Result<Vec<Record>> {
         check_cancel(cancel)?;
-        fasta::scan(self.source.reader()?, self.limits, cancel, emit)
+        match self.format {
+            Format::Fasta => return fasta::scan(self.source.reader()?, self.limits, cancel, emit),
+            Format::Fastq => sequence::scan(&self.source, self.limits, cancel, emit)?,
+        }
+        Ok(Vec::new())
     }
 }
 

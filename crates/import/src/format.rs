@@ -3,12 +3,14 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     Fasta,
+    Fastq,
 }
 
 impl Format {
     pub fn name(self) -> &'static str {
         match self {
             Self::Fasta => "FASTA",
+            Self::Fastq => "FASTQ",
         }
     }
 
@@ -27,6 +29,7 @@ impl Format {
         let extension = suffix.and_then(|ext| {
             Some(match ext {
                 "fa" | "fasta" | "fna" | "ffn" | "faa" | "frn" => Self::Fasta,
+                "fq" | "fastq" => Self::Fastq,
                 _ => return None,
             })
         });
