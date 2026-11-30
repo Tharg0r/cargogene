@@ -4,6 +4,7 @@ mod index;
 mod limits;
 mod sequence;
 mod source;
+mod tables;
 
 pub use fasta::Record;
 pub use format::Format;
@@ -28,6 +29,7 @@ pub enum Entry {
     AnnotatedHeader(FlatHeader),
     AnnotatedSymbols(Vec<u8>),
     AnnotatedSequence(FlatRecord),
+    TableRow(csv::ByteRecord),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -102,6 +104,7 @@ impl Document {
             Format::Fastq | Format::GenBank | Format::Embl => {
                 sequence::scan(&self.source, self.limits, cancel, emit)?
             }
+            Format::Csv | Format::Tsv => tables::scan(&self.source, self.limits, cancel, emit)?,
         }
         Ok(Vec::new())
     }

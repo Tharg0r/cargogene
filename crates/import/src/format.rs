@@ -6,6 +6,8 @@ pub enum Format {
     Fastq,
     GenBank,
     Embl,
+    Csv,
+    Tsv,
 }
 
 impl Format {
@@ -15,6 +17,8 @@ impl Format {
             Self::Fastq => "FASTQ",
             Self::GenBank => "GenBank",
             Self::Embl => "EMBL",
+            Self::Csv => "CSV",
+            Self::Tsv => "TSV",
         }
     }
 
@@ -36,6 +40,8 @@ impl Format {
                 "fq" | "fastq" => Self::Fastq,
                 "gb" | "gbk" | "gbff" | "genbank" => Self::GenBank,
                 "embl" => Self::Embl,
+                "csv" => Self::Csv,
+                "tsv" | "tab" => Self::Tsv,
                 _ => return None,
             })
         });

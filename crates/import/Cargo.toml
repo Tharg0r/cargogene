@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+csv = "1.4"
+csv-core = "0.1"
 flate2 = "1.1"
 gb-io = "0.9"
 noodles = { version = "0.120", features = ["fasta"] }

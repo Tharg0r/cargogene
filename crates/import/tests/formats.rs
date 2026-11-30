@@ -181,3 +181,47 @@ fn annotated_sequences_retain_metadata_and_compound_locations() {
         );
     }
 }
+
+#[test]
+fn csv_and_tsv_keep_quoted_and_empty_fields() {
+    for (name, bytes, format, middle) in [
+        (
+            "data.csv",
+            &b"x,\"y,\nz\",\n"[..],
+            Format::Csv,
+            &b"y,\nz"[..],
+        ),
+        (
+            "data.tsv",
+            &b"x\t\"y\tz\"\t\n"[..],
+            Format::Tsv,
+            &b"y\tz"[..],
+        ),
+        ("literal.csv", &b">name,x,\n"[..], Format::Csv, &b"x"[..]),
+    ] {
+        let entries = inspect(name, bytes, format);
+        let Entry::TableRow(row) = &entries[0] else {
+            panic!("Expected a row.")
+        };
+        assert_eq!(row.len(), 3);
+        assert_eq!(row.get(1), Some(middle));
+        assert_eq!(row.get(2), Some(&b""[..]));
+    }
+}
+
+#[test]
+fn table_row_limit_counts_source_bytes_and_can_cross_parser_buffers() {
+    let dir = TempDir::new().unwrap();
+    let mut bytes = b"\"".to_vec();
+    bytes.extend(std::iter::repeat_n(b'y', 128 * 1024));
+    bytes.extend(b"\",z\n");
+    let path = write(&dir, "large.csv", &bytes);
+    let limits = Limits {
+        item_bytes: 4096,
+        ..Limits::default()
+    };
+    assert!(import(&path, limits, &AtomicBool::new(false)).is_err());
+    let entries = inspect_path(path, Format::Csv);
+    assert!(matches!(&entries[0], Entry::TableRow(row)
+        if row.get(0).is_some_and(|field| field.len() == 128 * 1024) && row.get(1) == Some(&b"z"[..])));
+}
