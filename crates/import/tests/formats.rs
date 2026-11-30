@@ -210,6 +210,91 @@ fn csv_and_tsv_keep_quoted_and_empty_fields() {
 }
 
 #[test]
+fn xlsx_preserves_cell_types_formulas_and_merges() {
+    let workbook = include_bytes!("fixtures/cells.xlsx");
+    let entries = inspect("cells.xlsx", workbook, Format::Workbook);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Sheet(sheet) if sheet.name == "Sample"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::WorkbookCell {
+        position: (0, 0), value: calamine::Data::String(value), formula: None,
+    } if value == "sample"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::WorkbookCell {
+        position: (3, 2), value: calamine::Data::Float(6.0),
+        formula: Some(calamine::XlsxFormulaMetadata::Normal { formula }),
+    } if formula == "2*3"))
+    );
+    assert!(entries.iter().any(|entry| matches!(entry, Entry::SheetMerges(ranges) if ranges[0].start == (0,0) && ranges[0].end == (0,1))));
+}
+
+#[test]
+fn spreadsheet_package_parts_are_accessible_without_extraction() {
+    let dir = TempDir::new().unwrap();
+    let path = write(&dir, "extensionless", include_bytes!("fixtures/cells.xlsx"));
+    let cancel = AtomicBool::new(false);
+    let doc = import(&path, Limits::default(), &cancel).unwrap();
+    let part = "xl/worksheets/sheet1.xml";
+    assert!(
+        doc.read_workbook_part(part, &cancel)
+            .unwrap()
+            .starts_with(b"<worksheet")
+    );
+    let mut merge = false;
+    doc.visit_workbook_xml(part, &cancel, |event| {
+        if let quick_xml::events::Event::Empty(tag) = event {
+            if tag.name().as_ref() == "mergeCell" {
+                merge = tag
+                    .try_get_attribute("ref")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .as_ref()
+                    == "A1:B1";
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(merge);
+}
+
+#[test]
+fn ods_keeps_cell_values_and_formulas() {
+    let entries = inspect(
+        "sample.ods",
+        include_bytes!("fixtures/cells.ods"),
+        Format::Workbook,
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Sheet(sheet) if sheet.name == "Sample"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::SheetValues(values)
+        if values.get_value((0,0)) == Some(&calamine::Data::String("sample".into()))
+        && values.get_value((0,1)) == Some(&calamine::Data::Float(6.0))))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::SheetFormulas(formulas)
+        if formulas.get_value((0,1)).is_some_and(|formula| formula.contains("2*3"))))
+    );
+}
+
+#[test]
 fn table_row_limit_counts_source_bytes_and_can_cross_parser_buffers() {
     let dir = TempDir::new().unwrap();
     let mut bytes = b"\"".to_vec();

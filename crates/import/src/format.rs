@@ -8,6 +8,7 @@ pub enum Format {
     Embl,
     Csv,
     Tsv,
+    Workbook,
 }
 
 impl Format {
@@ -19,6 +20,7 @@ impl Format {
             Self::Embl => "EMBL",
             Self::Csv => "CSV",
             Self::Tsv => "TSV",
+            Self::Workbook => "Spreadsheet",
         }
     }
 
@@ -42,11 +44,17 @@ impl Format {
                 "embl" => Self::Embl,
                 "csv" => Self::Csv,
                 "tsv" | "tab" => Self::Tsv,
+                "xls" | "xla" | "xlsx" | "xlsm" | "xlsb" | "xlam" | "ods" => Self::Workbook,
                 _ => return None,
             })
         });
         if extension.is_some() {
             return extension;
+        }
+        if prefix.starts_with(b"PK\x03\x04")
+            || prefix.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+        {
+            return Some(Self::Workbook);
         }
         let text = prefix.trim_ascii_start();
         if text.first() == Some(&b'>') {

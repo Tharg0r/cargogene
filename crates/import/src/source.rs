@@ -13,6 +13,7 @@ use crate::{Format, Limits, check_cancel, invalid};
 pub(crate) struct Source {
     raw: NamedTempFile,
     decoded: Option<NamedTempFile>,
+    decoded_bytes: u64,
     pub format: Format,
     pub bytes: u64,
     pub revision: [u8; 32],
@@ -45,22 +46,23 @@ impl Source {
         }
         let format =
             Format::detect(path, &prefix).ok_or_else(|| invalid("Unknown file format."))?;
-        let decoded = if compressed {
+        let (decoded, decoded_bytes) = if compressed {
             let mut output = NamedTempFile::new()?;
-            copy(
+            let length = copy(
                 MultiGzDecoder::new(BufReader::new(raw.reopen()?)),
                 &mut output,
                 limits.source_bytes,
                 cancel,
                 |_| {},
             )?;
-            Some(output)
+            (Some(output), length)
         } else {
-            None
+            (None, bytes)
         };
         Ok(Self {
             raw,
             decoded,
+            decoded_bytes,
             bytes,
             revision,
             format,
@@ -72,6 +74,10 @@ impl Source {
             64 * 1024,
             self.decoded.as_ref().unwrap_or(&self.raw).reopen()?,
         ))
+    }
+
+    pub fn decoded_bytes(&self) -> u64 {
+        self.decoded_bytes
     }
 
     pub fn original(&self) -> io::Result<File> {

@@ -2,6 +2,7 @@ mod fasta;
 mod format;
 mod index;
 mod limits;
+mod package;
 mod sequence;
 mod source;
 mod tables;
@@ -10,6 +11,7 @@ pub use fasta::Record;
 pub use format::Format;
 pub use index::IndexRecord;
 pub use limits::Limits;
+pub use package::WorkbookPart;
 pub use sequence::{
     Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
 };
@@ -30,6 +32,28 @@ pub enum Entry {
     AnnotatedSymbols(Vec<u8>),
     AnnotatedSequence(FlatRecord),
     TableRow(csv::ByteRecord),
+    WorkbookPart(WorkbookPart),
+    WorkbookProperties(calamine::WorkbookProperties),
+    WorkbookPicture(calamine::Picture),
+    WorkbookImage {
+        extension: String,
+        data: Vec<u8>,
+    },
+    WorkbookFormula(calamine::Cell<String>),
+    WorkbookCell {
+        position: (u32, u32),
+        value: calamine::Data,
+        formula: Option<calamine::XlsxFormulaMetadata>,
+    },
+    DefinedNames(Vec<(String, String)>),
+    WorkbookMacros(calamine::vba::VbaProject),
+    Sheet(calamine::Sheet),
+    SheetHyperlinks(Vec<calamine::Hyperlink>),
+    SheetMerges(Vec<calamine::Dimensions>),
+    SheetStyles(calamine::StyleRange),
+    SheetTableNames(Vec<String>),
+    SheetValues(calamine::Range<calamine::Data>),
+    SheetFormulas(calamine::Range<String>),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -93,6 +117,19 @@ impl Document {
             .read(&self.source, name, range, quality, self.limits, cancel)
     }
 
+    pub fn read_workbook_part(&self, name: &str, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+        package::read_part(&self.source, name, self.limits, cancel)
+    }
+
+    pub fn visit_workbook_xml(
+        &self,
+        name: &str,
+        cancel: &AtomicBool,
+        visit: impl FnMut(quick_xml::events::Event<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        package::visit_xml(&self.source, name, self.limits, cancel, visit)
+    }
+
     pub fn open_original(&self) -> io::Result<File> {
         self.source.original()
     }
@@ -104,7 +141,9 @@ impl Document {
             Format::Fastq | Format::GenBank | Format::Embl => {
                 sequence::scan(&self.source, self.limits, cancel, emit)?
             }
-            Format::Csv | Format::Tsv => tables::scan(&self.source, self.limits, cancel, emit)?,
+            Format::Csv | Format::Tsv | Format::Workbook => {
+                tables::scan(&self.source, self.limits, cancel, emit)?
+            }
         }
         Ok(Vec::new())
     }
