@@ -14,8 +14,12 @@ pub enum Format {
     Cram,
     Vcf,
     Bcf,
+    Bed,
     Gff3,
     Gtf,
+    BedGraph,
+    Wig,
+    BigWig,
 }
 
 impl Format {
@@ -33,8 +37,12 @@ impl Format {
             Self::Cram => "CRAM",
             Self::Vcf => "VCF",
             Self::Bcf => "BCF",
+            Self::Bed => "BED",
             Self::Gff3 => "GFF3",
             Self::Gtf => "GTF",
+            Self::BedGraph => "bedGraph",
+            Self::Wig => "WIG",
+            Self::BigWig => "bigWig",
         }
     }
 
@@ -50,6 +58,8 @@ impl Format {
             (b"BAM\x01", Self::Bam),
             (b"BCF\x02", Self::Bcf),
             (b"CRAM", Self::Cram),
+            (&[0x26, 0xfc, 0x8f, 0x88], Self::BigWig),
+            (&[0x88, 0x8f, 0xfc, 0x26], Self::BigWig),
         ];
         if let Some((_, format)) = magic.iter().find(|(magic, _)| prefix.starts_with(magic)) {
             return Some(*format);
@@ -68,8 +78,12 @@ impl Format {
                 "cram" => Self::Cram,
                 "vcf" => Self::Vcf,
                 "bcf" => Self::Bcf,
+                "bed" => Self::Bed,
                 "gff" | "gff3" => Self::Gff3,
                 "gtf" => Self::Gtf,
+                "bdg" | "bedgraph" => Self::BedGraph,
+                "wig" | "wiggle" => Self::Wig,
+                "bw" | "bigwig" => Self::BigWig,
                 _ => return None,
             })
         });

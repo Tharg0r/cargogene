@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bigtools = { version = "0.5.8", default-features = false, features = ["read"] }
 calamine = { version = "0.38", features = ["dates", "picture"] }
 csv = "1.4"
 csv-core = "0.1"

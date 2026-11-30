@@ -333,7 +333,7 @@ fn vcf_and_bcf_preserve_info_filters_and_genotypes() {
 }
 
 #[test]
-fn feature_formats_keep_attributes_and_coordinates() {
+fn feature_and_interval_formats_keep_attributes_and_coordinates() {
     let gff = inspect("x.gff3", b"##gff-version 3\nchr\tsrc\tgene\t2\t5\t.\t-\t.\tID=g;Note=a%20b;Parent=x,y\n##FASTA\n>chr\nAcgN\n", Format::Gff3);
     assert!(
         matches!(&gff[1], Entry::Feature(record) if record.range == (1..5) && record.attributes.len() == 3)
@@ -345,6 +345,56 @@ fn feature_formats_keep_attributes_and_coordinates() {
         Format::Gtf,
     );
     assert!(matches!(&gtf[1], Entry::Feature(record) if record.attributes.len() == 2));
+    let bed = inspect(
+        "x.bed",
+        b"track name=test\nchr\t10\t25\tname\t9\t-\t11\t20\t1,2,3\t2\t3,5,\t0,9,\textra\n",
+        Format::Bed,
+    );
+    assert!(matches!(&bed[1], Entry::Bed(record)
+        if record.range == (10..25) && record.strand == Some('-')
+        && record.block_starts.as_deref() == Some(&[0,9][..]) && record.extra_columns == ["extra"]));
+    let wig = inspect("x.wig", b"fixedStep chrom=chr start=2 step=3 span=2\n1.25\n0\nvariableStep chrom=chr span=1\n7 -0.5\n", Format::Wig);
+    let intervals: Vec<_> = wig
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Coverage(value) => Some((value.range.clone(), value.value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(intervals, [(1..3, 1.25), (4..6, 0.0), (6..7, -0.5)]);
+    let bg = inspect("x.bedgraph", b"chr 2 5 -1.5\n", Format::BedGraph);
+    assert!(
+        matches!(&bg[0], Entry::Coverage(value) if value.range == (2..5) && value.value == -1.5)
+    );
+}
+
+#[test]
+fn bigwig_reads_indexed_intervals_and_summary_from_ucsc_fixture() {
+    let entries = inspect(
+        "coverage.bw",
+        include_bytes!("fixtures/coverage.bw"),
+        Format::BigWig,
+    );
+    assert!(matches!(&entries[0], Entry::BigWigInfo(info) if info.chrom_info.len() == 2));
+    assert!(matches!(&entries[1], Entry::BigWigSummary(summary)
+        if summary.bases_covered == 10 && summary.min_val == -2.0 && summary.max_val == 1.5));
+    let intervals: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Coverage(value) => {
+                Some((value.reference.as_str(), value.range.clone(), value.value))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        intervals,
+        [
+            ("chrA", 2..5, 1.5),
+            ("chrA", 10..14, -2.0),
+            ("chrB", 0..3, 0.25)
+        ]
+    );
 }
 
 #[test]

@@ -1,3 +1,4 @@
+mod coverage;
 mod fasta;
 mod features;
 mod format;
@@ -9,6 +10,7 @@ mod sequence;
 mod source;
 mod tables;
 
+pub use coverage::{BedRecord, Coverage, CoverageZoom};
 pub use fasta::Record;
 pub use features::{Attribute, Feature};
 pub use format::Format;
@@ -66,6 +68,12 @@ pub enum Entry {
     Feature(Feature),
     FeatureDirective(gff::DirectiveBuf),
     FeatureComment(Vec<u8>),
+    TrackDirective(String),
+    Bed(BedRecord),
+    Coverage(Coverage),
+    CoverageZoom(CoverageZoom),
+    BigWigInfo(bigtools::BBIFileInfo),
+    BigWigSummary(bigtools::Summary),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -168,6 +176,9 @@ impl Document {
                 emit,
             )?,
             Format::Gff3 | Format::Gtf => features::scan(&self.source, self.limits, cancel, emit)?,
+            Format::Bed | Format::BedGraph | Format::Wig | Format::BigWig => {
+                coverage::scan(&self.source, self.limits, cancel, emit)?
+            }
         }
         Ok(Vec::new())
     }
