@@ -11,6 +11,7 @@ pub enum Format {
     Workbook,
     Sam,
     Bam,
+    Cram,
 }
 
 impl Format {
@@ -25,6 +26,7 @@ impl Format {
             Self::Workbook => "Spreadsheet",
             Self::Sam => "SAM",
             Self::Bam => "BAM",
+            Self::Cram => "CRAM",
         }
     }
 
@@ -36,7 +38,7 @@ impl Format {
             .or_else(|| name.strip_suffix(".bgzf"))
             .unwrap_or(&name);
         let suffix = name.rsplit_once('.').map(|(_, ext)| ext);
-        let magic: &[(&[u8], Self)] = &[(b"BAM\x01", Self::Bam)];
+        let magic: &[(&[u8], Self)] = &[(b"BAM\x01", Self::Bam), (b"CRAM", Self::Cram)];
         if let Some((_, format)) = magic.iter().find(|(magic, _)| prefix.starts_with(magic)) {
             return Some(*format);
         }
@@ -51,6 +53,7 @@ impl Format {
                 "xls" | "xla" | "xlsx" | "xlsm" | "xlsb" | "xlam" | "ods" => Self::Workbook,
                 "sam" => Self::Sam,
                 "bam" => Self::Bam,
+                "cram" => Self::Cram,
                 _ => return None,
             })
         });

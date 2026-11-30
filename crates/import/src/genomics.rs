@@ -1,9 +1,15 @@
-use noodles::{bam, sam};
+use noodles::{bam, cram, fasta, sam};
 use std::{io, sync::atomic::AtomicBool};
 
 use crate::{Emit, Entry, Format, check_cancel, source::Source};
 
-pub(crate) fn scan(source: &Source, cancel: &AtomicBool, emit: &mut Emit) -> io::Result<()> {
+pub(crate) fn scan(
+    source: &Source,
+    cancel: &AtomicBool,
+    reference: Option<&Source>,
+    index: Option<&fasta::fai::Index>,
+    emit: &mut Emit,
+) -> io::Result<()> {
     let input = source.reader()?;
     match source.format {
         Format::Sam => {
@@ -21,6 +27,22 @@ pub(crate) fn scan(source: &Source, cancel: &AtomicBool, emit: &mut Emit) -> io:
                 let header = reader.read_header()?;
                 alignments(&header, reader.records(), cancel, emit)
             }
+        }
+        Format::Cram => {
+            let repository = match (reference, index) {
+                (Some(reference), Some(index)) => {
+                    let indexed = fasta::io::IndexedReader::new(reference.reader()?, index.clone());
+                    fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(indexed))
+                }
+                _ => fasta::Repository::default(),
+            };
+            let mut reader = cram::io::reader::Builder::default()
+                .set_reference_sequence_repository(repository)
+                .build_from_reader(input);
+            let definition = reader.read_file_definition()?;
+            emit(Entry::CramDefinition(definition))?;
+            let header = reader.read_file_header()?;
+            alignments(&header, reader.records(&header), cancel, emit)
         }
         _ => unreachable!(),
     }

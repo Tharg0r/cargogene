@@ -132,6 +132,20 @@ impl SequenceIndex {
         }
         Ok(())
     }
+    pub fn fasta_index(&self) -> fasta::fai::Index {
+        self.entries()
+            .map(|record| {
+                fasta::fai::Record::new(
+                    record.name.clone(),
+                    record.length,
+                    record.sequence_offset,
+                    record.line_symbols.try_into().unwrap(),
+                    record.line_bytes.try_into().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
 
     fn verify_fasta(
         &self,

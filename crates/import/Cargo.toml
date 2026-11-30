@@ -10,7 +10,7 @@ csv = "1.4"
 csv-core = "0.1"
 flate2 = "1.1"
 gb-io = "0.9"
-noodles = { version = "0.120", features = ["bam", "fasta", "sam"] }
+noodles = { version = "0.120", features = ["bam", "cram", "fasta", "sam"] }
 quick-xml = "0.42"
 sha2 = "0.11"
 tempfile = "3.27"

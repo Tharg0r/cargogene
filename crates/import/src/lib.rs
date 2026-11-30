@@ -12,7 +12,7 @@ pub use fasta::Record;
 pub use format::Format;
 pub use index::IndexRecord;
 pub use limits::Limits;
-use noodles::sam;
+use noodles::{cram, fasta as indexed_fasta, sam};
 pub use package::WorkbookPart;
 pub use sequence::{
     Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
@@ -57,6 +57,7 @@ pub enum Entry {
     SheetValues(calamine::Range<calamine::Data>),
     SheetFormulas(calamine::Range<String>),
     AlignmentHeader(sam::Header),
+    CramDefinition(cram::FileDefinition),
     Alignment(sam::alignment::RecordBuf),
 }
 
@@ -72,7 +73,11 @@ pub struct Document {
     pub importer_version: &'static str,
     pub index_revision: Option<[u8; 32]>,
     sequence_index: Option<index::SequenceIndex>,
+    pub reference_revision: Option<[u8; 32]>,
+    pub reference_index_revision: Option<[u8; 32]>,
     source: Source,
+    reference: Option<Source>,
+    reference_index: Option<indexed_fasta::fai::Index>,
 }
 
 impl Document {
@@ -148,14 +153,50 @@ impl Document {
             Format::Csv | Format::Tsv | Format::Workbook => {
                 tables::scan(&self.source, self.limits, cancel, emit)?
             }
-            Format::Sam | Format::Bam => genomics::scan(&self.source, cancel, emit)?,
+            Format::Sam | Format::Bam | Format::Cram => genomics::scan(
+                &self.source,
+                cancel,
+                self.reference.as_ref(),
+                self.reference_index.as_ref(),
+                emit,
+            )?,
         }
         Ok(Vec::new())
     }
 }
 
 pub fn import(path: &Path, limits: Limits, cancel: &AtomicBool) -> io::Result<Document> {
+    load(path, None, limits, cancel)
+}
+
+pub fn import_cram(
+    path: &Path,
+    reference: &Path,
+    limits: Limits,
+    cancel: &AtomicBool,
+) -> io::Result<Document> {
+    let index = index::companion(reference);
+    let reference = Source::open(reference, limits, cancel)?;
+    if reference.format != Format::Fasta {
+        return Err(invalid("The reference must be a FASTA file."));
+    }
+    let index = index::SequenceIndex::open(&index, &reference, limits, cancel)?;
+    let records = fasta::scan(reference.reader()?, limits, cancel, &mut |_| Ok(()))?;
+    index.verify_symbols(&records)?;
+    load(path, Some((reference, index)), limits, cancel)
+}
+
+fn load(
+    path: &Path,
+    reference: Option<(Source, index::SequenceIndex)>,
+    limits: Limits,
+    cancel: &AtomicBool,
+) -> io::Result<Document> {
     let source = Source::open(path, limits, cancel)?;
+    if reference.is_some() && source.format != Format::Cram {
+        return Err(invalid("Select a CRAM file."));
+    }
+    let (reference, reference_index) = reference.unzip();
     let sidecar = index::companion(path);
     let sequence_index =
         if matches!(source.format, Format::Fasta | Format::Fastq) && sidecar.try_exists()? {
@@ -175,7 +216,13 @@ pub fn import(path: &Path, limits: Limits, cancel: &AtomicBool) -> io::Result<Do
         importer_version: env!("CARGO_PKG_VERSION"),
         index_revision: sequence_index.as_ref().map(|index| index.revision),
         sequence_index,
+        reference_revision: reference.as_ref().map(|source| source.revision),
         source,
+        reference,
+        reference_index_revision: reference_index.as_ref().map(|index| index.revision),
+        reference_index: reference_index
+            .as_ref()
+            .map(index::SequenceIndex::fasta_index),
     };
     document.records = document.scan(cancel, &mut |_| Ok(()))?;
     if document.format == Format::Fasta {

@@ -1,6 +1,6 @@
-use cargogene_import::{Entry, Format, Limits, import};
+use cargogene_import::{Entry, Format, Limits, import, import_cram};
 use flate2::{Compression, write::GzEncoder};
-use noodles::{bam, sam};
+use noodles::{bam, cram, fasta, sam};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
@@ -266,6 +266,43 @@ fn alignments_keep_sequences_cigar_and_auxiliary_fields() {
         assert_eq!(record.quality_scores().as_ref(), &[40; 4]);
         assert_eq!(record.data().len(), 2);
     }
+}
+
+#[test]
+fn cram_import_resolves_an_explicit_indexed_reference() {
+    let dir = TempDir::new().unwrap();
+    let reference = write(&dir, "ref.fa", b">sq0\nACGTACGTACGTACGTACGT\n");
+    write(&dir, "ref.fa.fai", b"sq0\t20\t5\t20\t21\n");
+    let repository = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(
+        fasta::io::indexed_reader::Builder::default()
+            .build_from_path(&reference)
+            .unwrap(),
+    ));
+    let raw = b"@HD\tVN:1.6\n@SQ\tSN:sq0\tLN:20\nread\t0\tsq0\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\n";
+    let mut sam = sam::io::Reader::new(&raw[..]);
+    let header = sam.read_header().unwrap();
+    let record = sam.records().next().unwrap().unwrap();
+    let path = dir.path().join("in.cram");
+    let mut writer = cram::io::writer::Builder::default()
+        .set_reference_sequence_repository(repository)
+        .build_from_writer(File::create(&path).unwrap());
+    writer.write_header(&header).unwrap();
+    sam::alignment::io::Write::write_alignment_record(&mut writer, &header, &record).unwrap();
+    writer.try_finish(&header).unwrap();
+    let cancel = AtomicBool::new(false);
+    let doc = import_cram(&path, &reference, Limits::default(), &cancel).unwrap();
+    assert!(doc.reference_revision.is_some());
+    assert!(doc.reference_index_revision.is_some());
+    let mut reads = 0;
+    doc.visit(&cancel, |entry| {
+        if let Entry::Alignment(record) = entry {
+            assert_eq!(record.sequence().as_ref(), b"ACGT");
+            reads += 1;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(reads, 1);
 }
 
 #[test]
