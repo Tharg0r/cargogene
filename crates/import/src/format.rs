@@ -9,6 +9,8 @@ pub enum Format {
     Csv,
     Tsv,
     Workbook,
+    Newick,
+    Nexus,
     Sam,
     Bam,
     Cram,
@@ -32,6 +34,8 @@ impl Format {
             Self::Csv => "CSV",
             Self::Tsv => "TSV",
             Self::Workbook => "Spreadsheet",
+            Self::Newick => "Newick",
+            Self::Nexus => "NEXUS",
             Self::Sam => "SAM",
             Self::Bam => "BAM",
             Self::Cram => "CRAM",
@@ -73,6 +77,8 @@ impl Format {
                 "csv" => Self::Csv,
                 "tsv" | "tab" => Self::Tsv,
                 "xls" | "xla" | "xlsx" | "xlsm" | "xlsb" | "xlam" | "ods" => Self::Workbook,
+                "nwk" | "newick" | "nhx" | "tree" | "tre" => Self::Newick,
+                "nex" | "nexus" => Self::Nexus,
                 "sam" => Self::Sam,
                 "bam" => Self::Bam,
                 "cram" => Self::Cram,
@@ -98,6 +104,12 @@ impl Format {
         let text = prefix.trim_ascii_start();
         if text.first() == Some(&b'>') {
             return Some(Self::Fasta);
+        }
+        if text
+            .get(..6)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"#NEXUS"))
+        {
+            return Some(Self::Nexus);
         }
         for (signature, format) in [
             (&b"LOCUS       "[..], Self::GenBank),

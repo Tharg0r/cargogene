@@ -1,4 +1,4 @@
-use cargogene_import::{Entry, Format, Limits, import, import_cram};
+use cargogene_import::{Entry, Format, Limits, Token, import, import_cram};
 use flate2::{Compression, write::GzEncoder};
 use noodles::{
     bam, bcf, cram, fasta, sam, vcf,
@@ -365,6 +365,33 @@ fn feature_and_interval_formats_keep_attributes_and_coordinates() {
     let bg = inspect("x.bedgraph", b"chr 2 5 -1.5\n", Format::BedGraph);
     assert!(
         matches!(&bg[0], Entry::Coverage(value) if value.range == (2..5) && value.value == -1.5)
+    );
+}
+
+#[test]
+fn nexus_and_newick_keep_comments_translations_and_other_blocks() {
+    let newick = inspect(
+        "tree.nwk",
+        b"[&R]('A;B':1.0,([nested[comment]]B:2,C:3)90:4)root;",
+        Format::Newick,
+    );
+    let Entry::Tree(tree) = &newick[0] else {
+        panic!("Expected a tree.")
+    };
+    assert_eq!(tree.nodes[tree.root].comments, ["&R"]);
+    assert_eq!(tree.nodes[1].label.as_deref(), Some("A;B"));
+    assert_eq!(tree.nodes[3].comments, ["nested[comment]"]);
+    assert_eq!(tree.nodes[2].label.as_deref(), Some("90"));
+    let nexus = inspect("tree.nex", b"#NEXUS\nBEGIN DATA;\nMATRIX\nA ACT\nB AGT\n; END;\nBEGIN TREES;\nTRANSLATE 1 'A sample', 2 B; TREE * example = [&R] (1:1,2:2);\nEND;\n", Format::Nexus);
+    assert!(nexus.iter().any(|entry| matches!(entry, Entry::TreeTranslation(table) if table.entries[0] == ("1".into(), "A sample".into()))));
+    assert!(nexus.iter().any(|entry| matches!(entry, Entry::Tree(tree) if tree.name.as_deref() == Some("example") && tree.default)));
+    assert!(
+        nexus
+            .iter()
+            .any(|entry| matches!(entry, Entry::TreeStatement(statement)
+        if statement.block.as_deref() == Some("DATA")
+        && statement.tokens.contains(&Token::Word("MATRIX".into()))
+        && statement.tokens.iter().filter(|t| **t == Token::LineBreak).count() >= 3))
     );
 }
 

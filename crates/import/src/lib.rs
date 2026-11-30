@@ -6,6 +6,7 @@ mod genomics;
 mod index;
 mod limits;
 mod package;
+mod phylogeny;
 mod sequence;
 mod source;
 mod tables;
@@ -18,6 +19,7 @@ pub use index::IndexRecord;
 pub use limits::Limits;
 use noodles::{cram, fasta as indexed_fasta, gff, sam, vcf};
 pub use package::WorkbookPart;
+pub use phylogeny::{NexusTranslation, Node, Statement, Token, Tree};
 pub use sequence::{
     Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
 };
@@ -74,6 +76,9 @@ pub enum Entry {
     CoverageZoom(CoverageZoom),
     BigWigInfo(bigtools::BBIFileInfo),
     BigWigSummary(bigtools::Summary),
+    Tree(Tree),
+    TreeStatement(Statement),
+    TreeTranslation(NexusTranslation),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -176,6 +181,9 @@ impl Document {
                 emit,
             )?,
             Format::Gff3 | Format::Gtf => features::scan(&self.source, self.limits, cancel, emit)?,
+            Format::Newick | Format::Nexus => {
+                phylogeny::scan(&self.source, self.limits, cancel, emit)?
+            }
             Format::Bed | Format::BedGraph | Format::Wig | Format::BigWig => {
                 coverage::scan(&self.source, self.limits, cancel, emit)?
             }
