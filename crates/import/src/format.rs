@@ -1,0 +1,42 @@
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Format {
+    Fasta,
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fasta => "FASTA",
+        }
+    }
+
+    pub(crate) fn detect(path: &Path, prefix: &[u8]) -> Option<Self> {
+        let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+        let name = name
+            .strip_suffix(".gz")
+            .or_else(|| name.strip_suffix(".bgz"))
+            .or_else(|| name.strip_suffix(".bgzf"))
+            .unwrap_or(&name);
+        let suffix = name.rsplit_once('.').map(|(_, ext)| ext);
+        let magic: &[(&[u8], Self)] = &[];
+        if let Some((_, format)) = magic.iter().find(|(magic, _)| prefix.starts_with(magic)) {
+            return Some(*format);
+        }
+        let extension = suffix.and_then(|ext| {
+            Some(match ext {
+                "fa" | "fasta" | "fna" | "ffn" | "faa" | "frn" => Self::Fasta,
+                _ => return None,
+            })
+        });
+        if extension.is_some() {
+            return extension;
+        }
+        let text = prefix.trim_ascii_start();
+        if text.first() == Some(&b'>') {
+            return Some(Self::Fasta);
+        }
+        None
+    }
+}

@@ -1,25 +1,8 @@
-use sha2::{Digest, Sha256};
+use crate::{Entry, Limits, check_cancel};
 use std::{
     io::{self, BufRead},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
 };
-
-#[derive(Clone, Copy)]
-pub struct Limits {
-    pub header_bytes: usize,
-    pub total_header_bytes: usize,
-    pub records: usize,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            header_bytes: 64 * 1024,
-            total_header_bytes: 32 * 1024 * 1024,
-            records: 500_000,
-        }
-    }
-}
 
 #[derive(Debug)]
 pub struct Record {
@@ -58,7 +41,7 @@ impl Scanner {
         Ok(())
     }
 
-    fn chunk(&mut self, mut part: &[u8]) -> io::Result<()> {
+    fn chunk(&mut self, mut part: &[u8], emit: &mut crate::Emit) -> io::Result<()> {
         if part.is_empty() {
             return Ok(());
         }
@@ -85,21 +68,22 @@ impl Scanner {
                 header.extend_from_slice(part);
             }
             Line::Sequence => {
-                let mut length = 0;
+                let mut symbols = Vec::with_capacity(part.len());
                 for &byte in part {
                     match byte {
-                        b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'*' | b'?' => length += 1,
+                        b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'*' | b'?' => symbols.push(byte),
                         b' ' | b'\t' => (),
                         _ => {
                             return Err(self.error(&format!("Invalid sequence byte 0x{byte:02X}.")));
                         }
                     }
                 }
-                if length > 0 {
+                if !symbols.is_empty() {
                     if self.records.is_empty() {
                         return Err(self.error("Expected a FASTA header before the sequence."));
                     }
-                    self.records.last_mut().unwrap().length += length;
+                    self.records.last_mut().unwrap().length += symbols.len() as u64;
+                    emit(Entry::FastaSymbols(symbols))?;
                 }
             }
             Line::Start => unreachable!(),
@@ -107,13 +91,14 @@ impl Scanner {
         Ok(())
     }
 
-    fn end_line(&mut self) -> io::Result<()> {
+    fn end_line(&mut self, emit: &mut crate::Emit) -> io::Result<()> {
         if let Line::Header(bytes) = std::mem::take(&mut self.line) {
             let header = String::from_utf8(bytes)
                 .map_err(|_| self.error("The header must contain UTF-8 text."))?;
             if header.trim().is_empty() || header.chars().any(|c| c.is_control() && c != '\t') {
                 return Err(self.error("Expected a record name in the header."));
             }
+            emit(Entry::FastaHeader(header.clone()))?;
             self.records.push(Record { header, length: 0 });
         }
         self.number += 1;
@@ -125,7 +110,8 @@ pub(crate) fn scan(
     mut reader: impl BufRead,
     limits: Limits,
     cancel: &AtomicBool,
-) -> io::Result<(Vec<Record>, u64, [u8; 32])> {
+    emit: &mut crate::Emit,
+) -> io::Result<Vec<Record>> {
     let mut parser = Scanner {
         records: Vec::new(),
         line: Line::Start,
@@ -133,22 +119,13 @@ pub(crate) fn scan(
         header_bytes: 0,
         limits,
     };
-    let mut hash = Sha256::new();
-    let mut bytes = 0;
     let mut pending_cr = false;
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Import canceled.",
-            ));
-        }
+        check_cancel(cancel)?;
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
             break;
         }
-        hash.update(buf);
-        bytes += buf.len() as u64;
         let mut rest = buf;
         while !rest.is_empty() {
             if pending_cr {
@@ -162,10 +139,10 @@ pub(crate) fn scan(
                 .iter()
                 .position(|b| matches!(b, b'\n' | b'\r'))
                 .unwrap_or(rest.len());
-            parser.chunk(&rest[..end])?;
+            parser.chunk(&rest[..end], emit)?;
             rest = &rest[end..];
             if let Some((&separator, tail)) = rest.split_first() {
-                parser.end_line()?;
+                parser.end_line(emit)?;
                 pending_cr = separator == b'\r';
                 rest = tail;
             }
@@ -174,13 +151,13 @@ pub(crate) fn scan(
         reader.consume(consumed);
     }
     if !matches!(parser.line, Line::Start) {
-        parser.end_line()?;
+        parser.end_line(emit)?;
     }
     parser.require_sequence()?;
     if parser.records.is_empty() {
         return Err(parser.error("The file contains no FASTA records."));
     }
-    Ok((parser.records, bytes, hash.finalize().into()))
+    Ok(parser.records)
 }
 
 #[cfg(test)]
@@ -193,8 +170,8 @@ mod tests {
             BufReader::with_capacity(1, input),
             limits,
             &AtomicBool::new(false),
+            &mut |_| Ok(()),
         )
-        .map(|s| s.0)
     }
 
     #[test]
@@ -251,9 +228,14 @@ mod tests {
             );
         }
         assert_eq!(
-            scan(&b">a\nA"[..], Limits::default(), &AtomicBool::new(true))
-                .unwrap_err()
-                .kind(),
+            scan(
+                &b">a\nA"[..],
+                Limits::default(),
+                &AtomicBool::new(true),
+                &mut |_| Ok(())
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::Interrupted
         );
     }
@@ -266,9 +248,9 @@ mod tests {
             BufReader::with_capacity(127, input),
             Limits::default(),
             &AtomicBool::new(false),
+            &mut |_| Ok(()),
         )
-        .unwrap()
-        .0;
+        .unwrap();
         assert_eq!(records[0].length, length);
     }
 }
