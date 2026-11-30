@@ -559,6 +559,74 @@ fn nexus_and_newick_keep_comments_translations_and_other_blocks() {
 }
 
 #[test]
+fn newick_and_nexus_decode_only_unquoted_underscores() {
+    let newick = inspect(
+        "labels.nwk",
+        b"((Homo_sapiens,'Homo_sapiens')Inner_node,'O''Brien_sample')Root_node;",
+        Format::Newick,
+    );
+    let Entry::Tree(tree) = &newick[0] else {
+        panic!("Expected a tree.")
+    };
+    let root = &tree.nodes[tree.root];
+    let inner = &tree.nodes[root.children[0]];
+    assert_eq!(root.label.as_deref(), Some("Root node"));
+    assert_eq!(inner.label.as_deref(), Some("Inner node"));
+    assert_eq!(
+        tree.nodes[inner.children[0]].label.as_deref(),
+        Some("Homo sapiens")
+    );
+    assert_eq!(
+        tree.nodes[inner.children[1]].label.as_deref(),
+        Some("Homo_sapiens")
+    );
+    assert_eq!(
+        tree.nodes[root.children[1]].label.as_deref(),
+        Some("O'Brien_sample")
+    );
+
+    let nexus = inspect(
+        "labels.nex",
+        b"#NEXUS\nBEGIN TREES;\nTRANSLATE tip_id Homo_sapiens, 'tip_id' 'Homo_sapiens';\nTREE tree_name = (tip_id,'tip_id');\nEND;\n",
+        Format::Nexus,
+    );
+    let labels = nexus
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::TreeTranslation(table) => Some(&table.entries),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        labels,
+        &[
+            ("tip id".into(), "Homo sapiens".into()),
+            ("tip_id".into(), "Homo_sapiens".into()),
+        ]
+    );
+
+    let tree = nexus
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::Tree(tree) => Some(tree),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(tree.name.as_deref(), Some("tree name"));
+    for (child, (key, _)) in tree.nodes[tree.root].children.iter().zip(labels) {
+        assert_eq!(tree.nodes[*child].label.as_deref(), Some(key.as_str()));
+    }
+    assert!(
+        nexus
+            .iter()
+            .any(|entry| matches!(entry, Entry::TreeStatement(statement)
+        if statement.command.as_deref() == Some("TRANSLATE")
+        && statement.tokens.contains(&Token::Word("Homo_sapiens".into()))
+        && statement.tokens.contains(&Token::Quoted("Homo_sapiens".into()))))
+    );
+}
+
+#[test]
 fn chromatograms_preserve_directory_metadata_and_trace_values() {
     let mut abif = vec![0; 96];
     abif[..4].copy_from_slice(b"ABIF");

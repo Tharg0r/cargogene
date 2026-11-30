@@ -207,6 +207,14 @@ fn word(token: &Token) -> Option<&str> {
     }
 }
 
+fn decode_label(token: &Token) -> Option<String> {
+    match token {
+        Token::Word(text) => Some(text.replace('_', " ")),
+        Token::Quoted(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
 fn nexus_statement(
     tokens: Vec<Token>,
     block: &mut Option<String>,
@@ -243,12 +251,13 @@ fn nexus_statement(
         "TRANSLATE" if block.as_deref() == Some("TREES") => {
             let mut entries = Vec::new();
             while let Some(key) = values.next() {
-                let name = word(key).ok_or_else(|| invalid("Invalid NEXUS translation key."))?;
+                let name =
+                    decode_label(key).ok_or_else(|| invalid("Invalid NEXUS translation key."))?;
                 let label = values
                     .next()
-                    .and_then(word)
+                    .and_then(decode_label)
                     .ok_or_else(|| invalid("Missing NEXUS translation label."))?;
-                entries.push((name.to_owned(), label.to_owned()));
+                entries.push((name, label));
                 match values.next() {
                     Some(Token::Symbol(',')) => (),
                     None => break,
@@ -266,10 +275,10 @@ fn nexus_statement(
             let default = first == Some(&Token::Symbol('*'));
             let name = if default { values.next() } else { first };
             let name = name
-                .and_then(word)
+                .and_then(decode_label)
                 .ok_or_else(|| invalid("Missing NEXUS tree name."))?;
             let mut tree = parse_tree(&tokens[equals + 1..])?;
-            tree.name = Some(name.to_owned());
+            tree.name = Some(name);
             tree.default = default;
             tree.unrooted_command = command == "UTREE";
             emit(Entry::Tree(tree))?;
@@ -329,10 +338,10 @@ fn parse_tree(tokens: &[Token]) -> io::Result<Tree> {
                 closed = true;
             }
             Token::Symbol(':') if node.branch_length.is_none() => expect_length = true,
-            Token::Word(label) | Token::Quoted(label)
+            Token::Word(_) | Token::Quoted(_)
                 if node.label.is_none() && node.branch_length.is_none() =>
             {
-                node.label = Some(label.clone());
+                node.label = decode_label(token);
             }
             _ => return Err(invalid("Unexpected Newick token.")),
         }
