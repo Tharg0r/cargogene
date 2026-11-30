@@ -333,6 +333,21 @@ fn vcf_and_bcf_preserve_info_filters_and_genotypes() {
 }
 
 #[test]
+fn feature_formats_keep_attributes_and_coordinates() {
+    let gff = inspect("x.gff3", b"##gff-version 3\nchr\tsrc\tgene\t2\t5\t.\t-\t.\tID=g;Note=a%20b;Parent=x,y\n##FASTA\n>chr\nAcgN\n", Format::Gff3);
+    assert!(
+        matches!(&gff[1], Entry::Feature(record) if record.range == (1..5) && record.attributes.len() == 3)
+    );
+    assert!(matches!(&gff[4], Entry::FastaSymbols(symbols) if symbols == b"AcgN"));
+    let gtf = inspect(
+        "x.gtf",
+        b"# comment\nchr\tsrc\tCDS\t2\t5\t.\t-\t1\tgene_id \"g\"; transcript_id \"t\";\n",
+        Format::Gtf,
+    );
+    assert!(matches!(&gtf[1], Entry::Feature(record) if record.attributes.len() == 2));
+}
+
+#[test]
 fn spreadsheet_package_parts_are_accessible_without_extraction() {
     let dir = TempDir::new().unwrap();
     let path = write(&dir, "extensionless", include_bytes!("fixtures/cells.xlsx"));
@@ -405,4 +420,31 @@ fn table_row_limit_counts_source_bytes_and_can_cross_parser_buffers() {
     let entries = inspect_path(path, Format::Csv);
     assert!(matches!(&entries[0], Entry::TableRow(row)
         if row.get(0).is_some_and(|field| field.len() == 128 * 1024) && row.get(1) == Some(&b"z"[..])));
+}
+
+#[test]
+fn gtf_keeps_repeated_attributes_and_inline_comments() {
+    let entries = inspect(
+        "features.gtf",
+        b"# source\n\nchr\tsrc\tCDS\t1\t5\t.\t+\t0\tgene_id \"g#1\"; tag \"A\"; tag \"B\"; # feature\n",
+        Format::Gtf,
+    );
+    let Entry::Feature(feature) = &entries[1] else {
+        panic!("Expected a feature.");
+    };
+    assert_eq!(feature.range, 0..5);
+    assert_eq!(feature.attributes[0].values, [b"g#1".to_vec()]);
+    assert_eq!(feature.attributes[1].values, [b"A".to_vec(), b"B".to_vec()]);
+    assert_eq!(feature.comment.as_deref(), Some(&b" feature"[..]));
+}
+
+#[test]
+fn malformed_gtf_returns_error() {
+    let dir = TempDir::new().unwrap();
+    let path = write(
+        &dir,
+        "invalid.gtf",
+        b"chr\tsrc\tCDS\t1\t5\t.\t+\t0\tgene_id \"invalid;\n",
+    );
+    assert!(import(&path, Limits::default(), &AtomicBool::new(false)).is_err());
 }

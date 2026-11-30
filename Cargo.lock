@@ -4443,6 +4443,8 @@ dependencies = [
  "noodles-bcf",
  "noodles-cram",
  "noodles-fasta",
+ "noodles-gff",
+ "noodles-gtf",
  "noodles-sam",
  "noodles-vcf",
 ]
@@ -4540,6 +4542,36 @@ dependencies = [
  "memchr",
  "noodles-bgzf",
  "noodles-core",
+]
+
+[[package]]
+name = "noodles-gff"
+version = "0.64.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ef91a5b7f8311545a98f51a49c83a43c20b93b51781093882400ab7b402045d"
+dependencies = [
+ "bstr",
+ "indexmap",
+ "lexical-core",
+ "noodles-bgzf",
+ "noodles-core",
+ "noodles-csi",
+ "percent-encoding",
+]
+
+[[package]]
+name = "noodles-gtf"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03439b92be89124f5be731a8f2b736ad945c9d2d5aa659e481c9e433440fcc4d"
+dependencies = [
+ "bstr",
+ "indexmap",
+ "lexical-core",
+ "noodles-bgzf",
+ "noodles-core",
+ "noodles-csi",
+ "noodles-gff",
 ]
 
 [[package]]

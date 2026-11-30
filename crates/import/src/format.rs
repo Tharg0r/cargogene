@@ -14,6 +14,8 @@ pub enum Format {
     Cram,
     Vcf,
     Bcf,
+    Gff3,
+    Gtf,
 }
 
 impl Format {
@@ -31,6 +33,8 @@ impl Format {
             Self::Cram => "CRAM",
             Self::Vcf => "VCF",
             Self::Bcf => "BCF",
+            Self::Gff3 => "GFF3",
+            Self::Gtf => "GTF",
         }
     }
 
@@ -64,6 +68,8 @@ impl Format {
                 "cram" => Self::Cram,
                 "vcf" => Self::Vcf,
                 "bcf" => Self::Bcf,
+                "gff" | "gff3" => Self::Gff3,
+                "gtf" => Self::Gtf,
                 _ => return None,
             })
         });
@@ -83,6 +89,7 @@ impl Format {
             (&b"LOCUS       "[..], Self::GenBank),
             (b"ID   ", Self::Embl),
             (b"##fileformat=VCF", Self::Vcf),
+            (b"##gff-version 3", Self::Gff3),
             (b"@HD\t", Self::Sam),
             (b"@SQ\t", Self::Sam),
         ] {

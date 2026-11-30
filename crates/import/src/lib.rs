@@ -1,4 +1,5 @@
 mod fasta;
+mod features;
 mod format;
 mod genomics;
 mod index;
@@ -9,10 +10,11 @@ mod source;
 mod tables;
 
 pub use fasta::Record;
+pub use features::{Attribute, Feature};
 pub use format::Format;
 pub use index::IndexRecord;
 pub use limits::Limits;
-use noodles::{cram, fasta as indexed_fasta, sam, vcf};
+use noodles::{cram, fasta as indexed_fasta, gff, sam, vcf};
 pub use package::WorkbookPart;
 pub use sequence::{
     Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
@@ -61,6 +63,9 @@ pub enum Entry {
     Alignment(sam::alignment::RecordBuf),
     VariantHeader(vcf::Header),
     Variant(vcf::variant::RecordBuf),
+    Feature(Feature),
+    FeatureDirective(gff::DirectiveBuf),
+    FeatureComment(Vec<u8>),
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(Entry) -> io::Result<()> + 'a;
@@ -162,6 +167,7 @@ impl Document {
                 self.reference_index.as_ref(),
                 emit,
             )?,
+            Format::Gff3 | Format::Gtf => features::scan(&self.source, self.limits, cancel, emit)?,
         }
         Ok(Vec::new())
     }
