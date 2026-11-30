@@ -193,6 +193,7 @@ impl Document {
             }
             Format::Sam | Format::Bam | Format::Cram | Format::Vcf | Format::Bcf => genomics::scan(
                 &self.source,
+                self.limits,
                 cancel,
                 self.reference.as_ref(),
                 self.reference_index.as_ref(),

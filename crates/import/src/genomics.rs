@@ -1,10 +1,14 @@
 use noodles::{bam, bcf, cram, fasta, sam, vcf};
-use std::{io, sync::atomic::AtomicBool};
+use std::{
+    io::{self, BufRead, Read},
+    sync::atomic::AtomicBool,
+};
 
-use crate::{Emit, Entry, Format, check_cancel, source::Source};
+use crate::{Emit, Entry, Format, Limits, check_cancel, sequence::bounded_line, source::Source};
 
 pub(crate) fn scan(
     source: &Source,
+    limits: Limits,
     cancel: &AtomicBool,
     reference: Option<&Source>,
     index: Option<&fasta::fai::Index>,
@@ -13,7 +17,7 @@ pub(crate) fn scan(
     let input = source.reader()?;
     match source.format {
         Format::Sam => {
-            let mut reader = sam::io::Reader::new(input);
+            let mut reader = sam::io::Reader::new(TextReader::new(input, b'@', limits, cancel));
             let header = reader.read_header()?;
             alignments(&header, reader.records(), cancel, emit)
         }
@@ -45,7 +49,7 @@ pub(crate) fn scan(
             alignments(&header, reader.records(&header), cancel, emit)
         }
         Format::Vcf => {
-            let mut reader = vcf::io::Reader::new(input);
+            let mut reader = vcf::io::Reader::new(TextReader::new(input, b'#', limits, cancel));
             let header = reader.read_header()?;
             variants(&header, reader.records(), cancel, emit)
         }
@@ -61,6 +65,78 @@ pub(crate) fn scan(
             }
         }
         _ => unreachable!(),
+    }
+}
+
+struct TextReader<'a, R> {
+    input: R,
+    limits: Limits,
+    cancel: &'a AtomicBool,
+    header_prefix: Option<u8>,
+    header_remaining: usize,
+    line: Vec<u8>,
+    position: usize,
+}
+
+impl<'a, R> TextReader<'a, R> {
+    fn new(input: R, header_prefix: u8, limits: Limits, cancel: &'a AtomicBool) -> Self {
+        Self {
+            input,
+            limits,
+            cancel,
+            header_prefix: Some(header_prefix),
+            header_remaining: limits.total_header_bytes,
+            line: Vec::new(),
+            position: 0,
+        }
+    }
+}
+
+impl<R: BufRead> Read for TextReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let count = self.fill_buf()?.read(buf)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl<R: BufRead> BufRead for TextReader<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.position == self.line.len() {
+            check_cancel(self.cancel).map_err(io::Error::other)?;
+            let first = self.input.fill_buf()?.first().copied();
+            self.line.clear();
+            if self
+                .header_prefix
+                .is_some_and(|prefix| first == Some(prefix))
+            {
+                let limit = self.limits.header_bytes.min(self.header_remaining);
+                let content = bounded_line(
+                    &mut self.input,
+                    &mut self.line,
+                    limit,
+                    "The file exceeds the header size limit.",
+                )?;
+                self.header_remaining -= content;
+            } else {
+                self.header_prefix = None;
+                bounded_line(
+                    &mut self.input,
+                    &mut self.line,
+                    self.limits.item_bytes,
+                    "The record exceeds the item size limit.",
+                )?;
+            }
+            self.position = 0;
+        }
+        Ok(&self.line[self.position..])
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.position += count;
     }
 }
 

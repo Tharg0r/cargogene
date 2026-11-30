@@ -83,19 +83,35 @@ pub(crate) fn line_bytes(
     limit: usize,
 ) -> io::Result<usize> {
     output.clear();
-    let length = input
+    let content = bounded_line(
+        input,
+        output,
+        limit,
+        "The line exceeds the item size limit.",
+    )?;
+    let length = output.len();
+    output.truncate(content);
+    Ok(length)
+}
+
+pub(crate) fn bounded_line(
+    input: &mut impl BufRead,
+    output: &mut Vec<u8>,
+    limit: usize,
+    error: &str,
+) -> io::Result<usize> {
+    let start = output.len();
+    input
         .take(limit.saturating_add(2) as u64)
         .read_until(b'\n', output)?;
-    if output.last() == Some(&b'\n') {
-        output.pop();
-        if output.last() == Some(&b'\r') {
-            output.pop();
-        }
+    let mut content = &output[start..];
+    if let Some(line) = content.strip_suffix(b"\n") {
+        content = line.strip_suffix(b"\r").unwrap_or(line);
     }
-    if output.len() > limit {
-        return Err(invalid("The line exceeds the item size limit."));
+    if content.len() > limit {
+        return Err(invalid(error));
     }
-    Ok(length)
+    Ok(content.len())
 }
 
 fn fastq(

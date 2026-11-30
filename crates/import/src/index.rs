@@ -9,7 +9,11 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use crate::{Format, Limits, check_cancel, invalid, sequence::line_bytes, source::Source};
+use crate::{
+    Format, Limits, check_cancel, invalid,
+    sequence::{bounded_line, line_bytes},
+    source::Source,
+};
 
 #[derive(Debug, PartialEq)]
 pub struct IndexRecord {
@@ -102,7 +106,7 @@ impl SequenceIndex {
             revision: hash.finalize().into(),
         };
         match source.format {
-            Format::Fasta => actual.verify_fasta(source, &ordered, cancel)?,
+            Format::Fasta => actual.verify_fasta(source, &ordered, limits, cancel)?,
             Format::Fastq => actual.verify_fastq(source, &ordered, limits, cancel)?,
             _ => return Err(invalid("Expected a FASTA or FASTQ file.")),
         }
@@ -151,9 +155,15 @@ impl SequenceIndex {
         &self,
         source: &Source,
         ordered: &[Vec<u8>],
+        limits: Limits,
         cancel: &AtomicBool,
     ) -> io::Result<()> {
-        let mut indexer = fasta::io::Indexer::new(CancelReader(source.reader()?, cancel));
+        let mut indexer = fasta::io::Indexer::new(FastaIndexReader {
+            input: source.reader()?,
+            cancel,
+            header_bytes: limits.header_bytes,
+            header_remaining: limits.total_header_bytes,
+        });
         let mut next = || {
             let result = indexer.index_record();
             check_cancel(cancel)?;
@@ -305,22 +315,46 @@ fn verify_block(
     Ok(total)
 }
 
-struct CancelReader<'a, R>(R, &'a AtomicBool);
+struct FastaIndexReader<'a, R> {
+    input: R,
+    cancel: &'a AtomicBool,
+    header_bytes: usize,
+    header_remaining: usize,
+}
 
-impl<R: Read> Read for CancelReader<'_, R> {
+impl<R: Read> Read for FastaIndexReader<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        check_cancel(self.1).map_err(io::Error::other)?;
-        self.0.read(buffer)
+        check_cancel(self.cancel).map_err(io::Error::other)?;
+        self.input.read(buffer)
     }
 }
 
-impl<R: BufRead> BufRead for CancelReader<'_, R> {
+impl<R: BufRead> BufRead for FastaIndexReader<'_, R> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        check_cancel(self.1).map_err(io::Error::other)?;
-        self.0.fill_buf()
+        check_cancel(self.cancel).map_err(io::Error::other)?;
+        self.input.fill_buf()
     }
 
     fn consume(&mut self, length: usize) {
-        self.0.consume(length);
+        self.input.consume(length);
+    }
+
+    fn read_until(&mut self, byte: u8, buffer: &mut Vec<u8>) -> io::Result<usize> {
+        check_cancel(self.cancel).map_err(io::Error::other)?;
+        if byte != b'\n' {
+            return self.input.read_until(byte, buffer);
+        }
+
+        // The indexer buffers definition lines, but reads sequence lines in chunks.
+        let start = buffer.len();
+        let limit = self.header_bytes.min(self.header_remaining);
+        let content = bounded_line(
+            &mut self.input,
+            buffer,
+            limit.saturating_add(1),
+            "The FASTA definition exceeds the header size limit.",
+        )?;
+        self.header_remaining -= content.saturating_sub(1);
+        Ok(buffer.len() - start)
     }
 }

@@ -272,6 +272,103 @@ fn alignments_keep_sequences_cigar_and_auxiliary_fields() {
 }
 
 #[test]
+fn sam_and_vcf_enforce_header_and_record_limits() {
+    let dir = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+    for (name, first, second, record) in [
+        (
+            "limits.sam",
+            "@HD\tVN:1.6",
+            "@CO\ttest comment",
+            "read\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII",
+        ),
+        (
+            "limits.vcf",
+            "##fileformat=VCFv4.3",
+            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO",
+            "sq0\t1\t.\tA\tC\t.\tPASS\t.",
+        ),
+    ] {
+        let contents = format!("{first}\r\n{second}\r\n{record}");
+        let path = write(&dir, name, contents.as_bytes());
+        let exact = Limits {
+            header_bytes: first.len().max(second.len()),
+            total_header_bytes: first.len() + second.len(),
+            item_bytes: record.len(),
+            ..Limits::default()
+        };
+        assert!(import(&path, exact, &cancel).is_ok(), "{name}");
+        for (limits, message) in [
+            (
+                Limits {
+                    header_bytes: exact.header_bytes - 1,
+                    ..exact
+                },
+                "header size limit",
+            ),
+            (
+                Limits {
+                    total_header_bytes: exact.total_header_bytes - 1,
+                    ..exact
+                },
+                "header size limit",
+            ),
+            (
+                Limits {
+                    item_bytes: exact.item_bytes - 1,
+                    ..exact
+                },
+                "item size limit",
+            ),
+        ] {
+            let error = import(&path, limits, &cancel).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(message), "{name}: {error}");
+        }
+    }
+}
+
+#[test]
+fn indexed_fasta_enforces_definition_limits_during_index_verification() {
+    let dir = TempDir::new().unwrap();
+    let fasta = write(
+        &dir,
+        "limits.fa",
+        b">a long definition\nAC\n>b another definition\nGT\n",
+    );
+    write(&dir, "limits.fa.fai", b"a\t2\t19\t2\t3\nb\t2\t44\t2\t3\n");
+    let cancel = AtomicBool::new(false);
+    let limits = Limits {
+        header_bytes: 20,
+        total_header_bytes: 38,
+        ..Limits::default()
+    };
+    assert!(import(&fasta, limits, &cancel).is_ok());
+    for limits in [
+        Limits {
+            header_bytes: 19,
+            ..limits
+        },
+        Limits {
+            total_header_bytes: 36,
+            ..limits
+        },
+    ] {
+        let error = import(&fasta, limits, &cancel).err().unwrap();
+        assert!(
+            error.to_string().contains("FASTA definition exceeds"),
+            "{error}"
+        );
+        let cram = dir.path().join("reference.cram");
+        let error = import_cram(&cram, &fasta, limits, &cancel).err().unwrap();
+        assert!(
+            error.to_string().contains("FASTA definition exceeds"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn cram_import_resolves_an_explicit_indexed_reference() {
     let dir = TempDir::new().unwrap();
     let reference = write(&dir, "ref.fa", b">sq0\nACGTACGTACGTACGTACGT\n");
