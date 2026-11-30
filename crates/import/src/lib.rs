@@ -1,11 +1,13 @@
 mod fasta;
 mod format;
+mod index;
 mod limits;
 mod sequence;
 mod source;
 
 pub use fasta::Record;
 pub use format::Format;
+pub use index::IndexRecord;
 pub use limits::Limits;
 pub use sequence::ReadRecord;
 use source::Source;
@@ -33,6 +35,8 @@ pub struct Document {
     pub records: Vec<Record>,
     pub limits: Limits,
     pub importer_version: &'static str,
+    pub index_revision: Option<[u8; 32]>,
+    sequence_index: Option<index::SequenceIndex>,
     source: Source,
 }
 
@@ -43,6 +47,43 @@ impl Document {
         mut emit: impl FnMut(Entry) -> io::Result<()>,
     ) -> io::Result<()> {
         self.scan(cancel, &mut emit).map(|_| ())
+    }
+
+    pub fn sequence_index(&self) -> Option<impl Iterator<Item = &IndexRecord>> {
+        self.sequence_index
+            .as_ref()
+            .map(index::SequenceIndex::entries)
+    }
+
+    pub fn read_indexed_sequence(
+        &self,
+        name: &[u8],
+        range: std::ops::Range<u64>,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<u8>> {
+        self.read_indexed(name, range, false, cancel)
+    }
+
+    pub fn read_indexed_quality(
+        &self,
+        name: &[u8],
+        range: std::ops::Range<u64>,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<u8>> {
+        self.read_indexed(name, range, true, cancel)
+    }
+
+    fn read_indexed(
+        &self,
+        name: &[u8],
+        range: std::ops::Range<u64>,
+        quality: bool,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<u8>> {
+        self.sequence_index
+            .as_ref()
+            .ok_or_else(|| invalid("The file has no sequence index."))?
+            .read(&self.source, name, range, quality, self.limits, cancel)
     }
 
     pub fn open_original(&self) -> io::Result<File> {
@@ -61,6 +102,15 @@ impl Document {
 
 pub fn import(path: &Path, limits: Limits, cancel: &AtomicBool) -> io::Result<Document> {
     let source = Source::open(path, limits, cancel)?;
+    let sidecar = index::companion(path);
+    let sequence_index =
+        if matches!(source.format, Format::Fasta | Format::Fastq) && sidecar.try_exists()? {
+            Some(index::SequenceIndex::open(
+                &sidecar, &source, limits, cancel,
+            )?)
+        } else {
+            None
+        };
     let mut document = Document {
         path: path.to_owned(),
         bytes: source.bytes,
@@ -69,9 +119,16 @@ pub fn import(path: &Path, limits: Limits, cancel: &AtomicBool) -> io::Result<Do
         records: Vec::new(),
         limits,
         importer_version: env!("CARGO_PKG_VERSION"),
+        index_revision: sequence_index.as_ref().map(|index| index.revision),
+        sequence_index,
         source,
     };
     document.records = document.scan(cancel, &mut |_| Ok(()))?;
+    if document.format == Format::Fasta {
+        if let Some(index) = &document.sequence_index {
+            index.verify_symbols(&document.records)?;
+        }
+    }
     check_cancel(cancel)?;
     Ok(document)
 }
