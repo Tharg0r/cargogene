@@ -1,5 +1,6 @@
 mod comparison;
 mod figure;
+mod homology;
 mod load;
 mod predictions;
 mod profile;
@@ -9,6 +10,7 @@ pub use comparison::{
     Comparison, ComparisonMethod, DotPlot, column_logo, compare, dot_plot, transfer_annotations,
 };
 pub use figure::{write_feature_csv, write_feature_pdf, write_feature_svg};
+pub use homology::{BlastHit, BlastReport, read_blastp};
 pub use load::{LoadMode, read_proteins};
 pub use predictions::read_predictions;
 pub use profile::{Profile, ProfileParameters, Property, profile, write_profile_csv};
@@ -31,7 +33,8 @@ pub enum FastaLoss {
 pub fn fasta_losses(record: &ProteinRecord) -> impl Iterator<Item = FastaLoss> {
     [
         (!record.features.is_empty()).then_some(FastaLoss::Features),
-        (record.source.is_some() || record.accession.is_some()).then_some(FastaLoss::Provenance),
+        (record.source.is_some() || record.accession.is_some() || record.fragment.is_some())
+            .then_some(FastaLoss::Provenance),
     ]
     .into_iter()
     .flatten()
