@@ -850,6 +850,7 @@ dependencies = [
  "cargogene-protein",
  "cargogene-protein-reference",
  "cargogene-protein-workbench",
+ "cargogene-structure",
  "dirs 6.0.0",
  "gpui-kit",
 ]
@@ -907,6 +908,21 @@ dependencies = [
  "cargogene-protein",
  "gb-io",
  "tempfile",
+]
+
+[[package]]
+name = "cargogene-structure"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "mmcif-cif",
+ "mmcif-model",
+ "molframe-chem",
+ "molframe-core",
+ "molframe-surface",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4410,6 +4426,108 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmcif-cif"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0768ccbc99b154ae8f168c7e0c87f0ba157448fd105540552b6ac73ee5b5691e"
+dependencies = [
+ "memchr",
+ "memmap2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mmcif-model"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5b7121adfc170be8165697e9e57a8575a39949f0a26ce1cbc41c355dacb7e0d"
+dependencies = [
+ "mmcif-cif",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "molframe-chem"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73978f4ccd5e7f70379696d7d8280c3a12092cae86c7cb0d05158ccecaae74bd"
+dependencies = [
+ "molframe-cif",
+ "molframe-core",
+ "num-traits",
+ "rayon",
+]
+
+[[package]]
+name = "molframe-cif"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2721f4052081208642fc8ab0deec6fd16061b36c9d5b801163257a1ab273be31"
+dependencies = [
+ "indexmap",
+ "memchr",
+ "molframe-core",
+ "num-traits",
+ "quick-xml 0.41.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "molframe-core"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23a75c1fe2c3cc4cd62c1bc91a1f0439fd3352663092cf85b918333e1d8154de"
+dependencies = [
+ "bytemuck",
+ "hashbrown 0.16.1",
+ "num-traits",
+ "rayon",
+ "sha2 0.10.9",
+ "smallvec",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "molframe-query"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f1ce30f37988f9b9b2c859b80997189c0d73ca6ec420933bb8ce12201d9cbaa"
+dependencies = [
+ "molframe-chem",
+ "molframe-core",
+]
+
+[[package]]
+name = "molframe-spatial"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6411e185c59ec9991fcb8ec3c0e2ec114a244d357de0b98f0d41b3ffddca4ac0"
+dependencies = [
+ "molframe-chem",
+ "molframe-core",
+ "molframe-query",
+ "num-traits",
+ "thiserror 2.0.21",
+ "wide",
+]
+
+[[package]]
+name = "molframe-surface"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df6a2e4b3cd7417b451a4bf70f204fcf2a5309ac12a562f484f6a27cfa7f4f54"
+dependencies = [
+ "molframe-chem",
+ "molframe-core",
+ "molframe-spatial",
+ "num-traits",
+ "rayon",
+ "thiserror 2.0.21",
+ "wide",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6407,6 +6525,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "safe_arch"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8154,6 +8281,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bae2f2b2b816647a1cab1acc91f5bd20812d53cb344382635ec2181940c8034f"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "wide"
+version = "1.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d920ac99c3c8edce110cb8d07dbb324d6d026011dce85b1e9355b70f0adacc4f"
+dependencies = [
+ "bytemuck",
+ "safe_arch",
 ]
 
 [[package]]
