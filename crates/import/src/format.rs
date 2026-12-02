@@ -78,7 +78,7 @@ impl Format {
             Some(match ext {
                 "fa" | "fasta" | "fna" | "ffn" | "faa" | "frn" => Self::Fasta,
                 "fq" | "fastq" => Self::Fastq,
-                "gb" | "gbk" | "gbff" | "genbank" => Self::GenBank,
+                "gb" | "gbk" | "gbff" | "genbank" | "gp" | "gpff" | "genpept" => Self::GenBank,
                 "embl" => Self::Embl,
                 "csv" => Self::Csv,
                 "tsv" | "tab" => Self::Tsv,

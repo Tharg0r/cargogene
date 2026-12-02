@@ -1,0 +1,11 @@
+[package]
+name = "cargogene-protein-workbench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cargogene-import = { path = "../import" }
+cargogene-protein = { path = "../protein" }
+gb-io = "0.9"
+tempfile = "3.27"

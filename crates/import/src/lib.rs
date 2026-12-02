@@ -22,7 +22,7 @@ use noodles::{cram, fasta as indexed_fasta, gff, sam, vcf};
 pub use package::WorkbookPart;
 pub use phylogeny::{NexusTranslation, Node, Statement, Token, Tree};
 pub use sequence::{
-    Annotation, FlatHeader, FlatRecord, FlatSection, Qualifier, ReadRecord, Topology,
+    Annotation, FlatHeader, FlatRecord, FlatSection, Molecule, Qualifier, ReadRecord, Topology,
 };
 use source::Source;
 use std::{
@@ -109,6 +109,8 @@ pub struct Document {
     pub records: Vec<Record>,
     pub limits: Limits,
     pub importer_version: &'static str,
+    pub has_annotated_protein: bool,
+    pub has_coding_sequences: bool,
     pub index_revision: Option<[u8; 32]>,
     sequence_index: Option<index::SequenceIndex>,
     pub reference_revision: Option<[u8; 32]>,
@@ -261,6 +263,8 @@ fn load(
         records: Vec::new(),
         limits,
         importer_version: env!("CARGO_PKG_VERSION"),
+        has_annotated_protein: false,
+        has_coding_sequences: false,
         index_revision: sequence_index.as_ref().map(|index| index.revision),
         sequence_index,
         reference_revision: reference.as_ref().map(|source| source.revision),
@@ -271,7 +275,18 @@ fn load(
             .as_ref()
             .map(index::SequenceIndex::fasta_index),
     };
-    document.records = document.scan(cancel, &mut |_| Ok(()))?;
+    let mut has_annotated_protein = false;
+    let mut has_coding_sequences = false;
+    document.records = document.scan(cancel, &mut |entry| {
+        if let Entry::AnnotatedSequence(record) = entry {
+            has_annotated_protein |= record.header.molecule == Some(Molecule::Protein);
+            has_coding_sequences |= record.header.molecule == Some(Molecule::Nucleotide)
+                && record.features.iter().any(|feature| feature.kind == "CDS");
+        }
+        Ok(())
+    })?;
+    document.has_annotated_protein = has_annotated_protein;
+    document.has_coding_sequences = has_coding_sequences;
     if document.format == Format::Fasta {
         if let Some(index) = &document.sequence_index {
             index.verify_symbols(&document.records)?;

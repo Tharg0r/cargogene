@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/import", "crates/desktop"]
+members = [
+    "crates/import",
+    "crates/desktop",
+    "crates/protein",
+    "crates/protein-workbench",
+]
 default-members = ["crates/desktop"]
 resolver = "3"
 

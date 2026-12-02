@@ -1,0 +1,214 @@
+use crate::{
+    protein::{ProteinPane, ProteinViewer, ProteinViewerEvent},
+    ui,
+};
+use cargogene_protein::ProteinRecord;
+use cargogene_protein_workbench::{save, write_fasta};
+use gpui::{component::ActiveTheme, prelude::FluentBuilder, *};
+use std::io;
+
+mod properties;
+use properties::PropertiesView;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Sequence,
+    Features,
+    Properties,
+}
+
+pub struct ProteinDocument {
+    viewer: Entity<ProteinViewer>,
+    properties: Entity<PropertiesView>,
+    pane: Pane,
+    export_pending: bool,
+    status: Option<String>,
+    _viewer_subscription: Subscription,
+}
+
+pub struct ProteinExtracted(pub ProteinRecord);
+
+impl EventEmitter<ProteinExtracted> for ProteinDocument {}
+
+impl ProteinDocument {
+    pub fn new(records: Vec<ProteinRecord>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let viewer = cx.new(|cx| ProteinViewer::new(records, window, cx));
+        let properties = cx.new(|_| PropertiesView::new());
+        let subscription = cx.subscribe(&viewer, |this, _, event: &ProteinViewerEvent, cx| {
+            if let ProteinViewerEvent::Extracted(record) = event {
+                cx.emit(ProteinExtracted(record.clone()));
+            }
+            if this.pane == Pane::Properties {
+                this.refresh_properties(cx);
+            }
+            cx.notify();
+        });
+        Self {
+            viewer,
+            properties,
+            pane: Pane::Sequence,
+            export_pending: false,
+            status: None,
+            _viewer_subscription: subscription,
+        }
+    }
+
+    fn set_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.pane = pane;
+        match pane {
+            Pane::Properties => self.refresh_properties(cx),
+            Pane::Sequence | Pane::Features => {
+                let target = if pane == Pane::Sequence {
+                    ProteinPane::Sequence
+                } else {
+                    ProteinPane::Features
+                };
+                self.viewer
+                    .update(cx, |viewer, cx| viewer.set_pane(target, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh_properties(&self, cx: &mut Context<Self>) {
+        let viewer = self.viewer.read(cx);
+        if let Some(record) = viewer.active_record() {
+            let sequence = record.sequence.clone();
+            let range = viewer.selection();
+            self.properties
+                .update(cx, |view, cx| view.set_input(sequence, range, cx));
+        }
+    }
+    fn export_fasta(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.export_pending {
+            return;
+        }
+        let viewer = self.viewer.read(cx);
+        let Some(record) = viewer.active_record().cloned() else {
+            return;
+        };
+        let selection = viewer.selection();
+        let directory = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        let picker = cx.prompt_for_new_path(
+            &directory,
+            Some(if selection.is_some() {
+                "selection.faa"
+            } else {
+                "protein.faa"
+            }),
+        );
+        self.export_pending = true;
+        self.status = None;
+        cx.spawn(async move |entity, cx| {
+            let result = async {
+                let path = picker
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                let Some(path) = path else {
+                    return Ok(None);
+                };
+                cx.background_executor()
+                    .spawn(async move {
+                        let symbols = match selection {
+                            Some(selection) => {
+                                record.sequence.slice(selection).ok_or_else(|| {
+                                    io::Error::new(
+                                        io::ErrorKind::InvalidInput,
+                                        "Select a valid residue range.",
+                                    )
+                                })?
+                            }
+                            None => record.sequence.symbols(),
+                        };
+                        save(&path, |output| write_fasta(&record, symbols, output))?;
+                        Ok::<_, io::Error>(Some(format!("Saved {}", path.display())))
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            .await;
+            let _ = entity.update(cx, |this, cx| {
+                this.export_pending = false;
+                this.status = match result {
+                    Ok(status) => status,
+                    Err(error) => Some(error),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ProteinDocument {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, metadata) = self.viewer.read(cx).active_record().map_or_else(
+            || ("Protein".to_owned(), String::new()),
+            |record| {
+                let length = record.sequence.len();
+                let metadata = record.accession.as_ref().map_or_else(
+                    || format!("{length} aa"),
+                    |accession| format!("{length} aa · {accession}"),
+                );
+                (record.name.clone(), metadata)
+            },
+        );
+        let tabs = [
+            (Pane::Sequence, "Sequence"),
+            (Pane::Features, "Features"),
+            (Pane::Properties, "Properties"),
+        ];
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pb(px(6.))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(tabs.into_iter().map(|(pane, label)| {
+                ui::tab_button(
+                    label,
+                    label,
+                    self.pane == pane,
+                    cx.listener(move |this, _, _, cx| this.set_pane(pane, cx)),
+                    cx,
+                )
+            }))
+            .child(div().flex_1())
+            .when(!self.export_pending, |toolbar| {
+                toolbar.child(ui::action_button(
+                    "export-protein-fasta",
+                    "Export FASTA…",
+                    cx.listener(Self::export_fasta),
+                    cx,
+                ))
+            });
+        ui::document_pane(
+            title,
+            metadata,
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(toolbar)
+                .when_some(self.status.clone(), |pane, status| {
+                    pane.child(ui::status_bar(status, cx))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(match self.pane {
+                            Pane::Properties => self.properties.clone().into_any_element(),
+                            _ => self.viewer.clone().into_any_element(),
+                        }),
+                ),
+            cx,
+        )
+    }
+}

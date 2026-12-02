@@ -18,6 +18,13 @@ pub struct FlatHeader {
     pub identifier: String,
     pub topology: Option<Topology>,
     pub declared_length: Option<u64>,
+    pub molecule: Option<Molecule>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Molecule {
+    Nucleotide,
+    Protein,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +247,7 @@ fn flat(
             if record.is_some() {
                 return Err(invalid("Missing annotated sequence record terminator."));
             }
-            let header = flat_header(value, embl)?;
+            let header = flat_header(value)?;
             emit(Entry::AnnotatedHeader(header.clone()))?;
             record = Some(FlatRecord {
                 header,
@@ -302,7 +309,7 @@ fn flat(
     Ok(())
 }
 
-fn flat_header(text: &str, embl: bool) -> io::Result<FlatHeader> {
+fn flat_header(text: &str) -> io::Result<FlatHeader> {
     let mut fields = text
         .split(|character: char| character.is_ascii_whitespace() || character == ';')
         .filter(|part| !part.is_empty());
@@ -313,6 +320,7 @@ fn flat_header(text: &str, embl: bool) -> io::Result<FlatHeader> {
     let mut previous = None;
     let mut topology = None;
     let mut declared_length = None;
+    let mut molecule = None;
     for field in fields {
         if field.eq_ignore_ascii_case("linear") {
             topology = Some(Topology::Linear);
@@ -320,7 +328,11 @@ fn flat_header(text: &str, embl: bool) -> io::Result<FlatHeader> {
             topology = Some(Topology::Circular);
         } else {
             let unit = field.trim_end_matches('.');
-            if unit.eq_ignore_ascii_case("bp") || (!embl && unit.eq_ignore_ascii_case("aa")) {
+            if unit.eq_ignore_ascii_case("bp") && previous.is_some() {
+                molecule = Some(Molecule::Nucleotide);
+                declared_length = previous;
+            } else if unit.eq_ignore_ascii_case("aa") && previous.is_some() {
+                molecule = Some(Molecule::Protein);
                 declared_length = previous;
             }
         }
@@ -330,6 +342,7 @@ fn flat_header(text: &str, embl: bool) -> io::Result<FlatHeader> {
         identifier,
         topology,
         declared_length,
+        molecule,
     })
 }
 

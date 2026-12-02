@@ -172,3 +172,21 @@ pub(crate) fn action_button(
         .child(TextRole::Body.style(div(), cx.theme()).child(title))
         .on_click(on_click)
 }
+
+pub(crate) fn tab_button(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    selected: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let title = title.into();
+    Button::new(id)
+        .ghost()
+        .selected(selected)
+        .h(ROW_HEIGHT)
+        .px(SPACE_MD)
+        .accessibility_label(title.clone())
+        .child(TextRole::Heading.style(div(), cx.theme()).child(title))
+        .on_click(on_click)
+}
