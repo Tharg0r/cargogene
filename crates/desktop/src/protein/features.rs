@@ -15,7 +15,7 @@ use gpui::{
     div, fill, point, px, size, uniform_list,
 };
 
-use super::{Editor, ProteinViewer};
+use super::{EditTarget, ProteinViewer};
 
 const ROW: gpui::Pixels = px(29.);
 const LANE_LABEL: gpui::Pixels = px(104.);
@@ -73,8 +73,7 @@ enum MarkShape {
 
 struct LaneData {
     marks: Vec<FeatureMark>,
-    density: Option<[usize; LANE_BUCKETS]>,
-    detailed: bool,
+    density: Option<Box<[usize; LANE_BUCKETS]>>,
 }
 
 impl LaneData {
@@ -82,22 +81,33 @@ impl LaneData {
         Self {
             marks: Vec::new(),
             density: None,
-            detailed: true,
         }
     }
 
-    fn push(&mut self, index: usize, location: &FeatureLocation, total: usize) {
+    fn push(&mut self, index: usize, features: &[ProteinFeature], total: usize) {
+        let location = &features[index].location;
         let Some(range) = location.bounds().filter(|range| range.end() <= total) else {
             return;
         };
-        if self.marks.len() > LANE_BUCKETS && self.detailed {
-            self.detailed = false;
-            for mark in self.marks.drain(..) {
-                Self::count(&mut self.density, mark.range, total);
-            }
+        if let Some(bins) = &mut self.density {
+            location.count_bins(total, bins);
+            return;
         }
-        if !self.detailed {
-            Self::count(&mut self.density, range, total);
+        let new_marks = match location {
+            FeatureLocation::Span(_) | FeatureLocation::Site(_) => 1,
+            FeatureLocation::Bond(_, _) => 3,
+            FeatureLocation::Segments(segments) => segments.len().saturating_add(1),
+            FeatureLocation::Unmapped(_) => 0,
+        };
+        if self.marks.len().saturating_add(new_marks) > LANE_BUCKETS {
+            let mut bins = Box::new([0; LANE_BUCKETS]);
+            // The marks for one feature are consecutive.
+            self.marks.dedup_by_key(|mark| mark.index);
+            for mark in self.marks.drain(..) {
+                features[mark.index].location.count_bins(total, &mut bins);
+            }
+            location.count_bins(total, &mut bins);
+            self.density = Some(bins);
             return;
         }
         let mut push = |range, shape| {
@@ -122,15 +132,6 @@ impl LaneData {
                 }
             }
             FeatureLocation::Unmapped(_) => {}
-        }
-    }
-
-    fn count(density: &mut Option<[usize; LANE_BUCKETS]>, range: ResidueRange, total: usize) {
-        let density = density.get_or_insert([0; LANE_BUCKETS]);
-        let start = range.start().offset() * LANE_BUCKETS / total;
-        let end = (range.end() - 1) * LANE_BUCKETS / total;
-        for bin in &mut density[start..=end] {
-            *bin += 1;
         }
     }
 
@@ -196,11 +197,12 @@ impl LaneData {
                                 ),
                                 rule,
                             ));
-                            if let Some(density) = use_data.density {
+                            if let Some(density) = &use_data.density {
                                 let largest = density.iter().copied().max().unwrap_or(1).max(1);
                                 let width = bounds.size.width / LANE_BUCKETS as f32;
                                 for (index, count) in density
-                                    .into_iter()
+                                    .iter()
+                                    .copied()
                                     .enumerate()
                                     .filter(|(_, count)| *count != 0)
                                 {
@@ -331,7 +333,7 @@ impl ProteinViewer {
             }
             let lane = feature.kind.group();
             counts[lane as usize] += 1;
-            lane_data[lane as usize].push(index, &feature.location, length);
+            lane_data[lane as usize].push(index, &record.features, length);
         }
         let mut defaults = [false; LANES];
         for (index, _) in counts
@@ -589,9 +591,9 @@ impl ProteinViewer {
                     .when(feature.source.is_none(), |this| {
                         this.child(self.button(
                             "protein-feature-edit",
-                            "Rename",
+                            "Edit annotation",
                             cx.listener(move |this, _, window, cx| {
-                                this.begin_edit(Editor::Annotation(Some(index)), window, cx);
+                                this.begin_edit(EditTarget::Update(index), window, cx);
                             }),
                         ))
                     })

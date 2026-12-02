@@ -1,11 +1,14 @@
+mod editor;
 mod features;
 mod sequence;
 
 use std::mem;
 
+use editor::{EditTarget, Editor};
+
 use cargogene_protein::{
-    FeatureKind, FeatureLocation, ProteinFeature, ProteinRecord, ProteinSearch, ProteinSequence,
-    ResidueIndex, ResidueRange, SearchMode,
+    ProteinFeature, ProteinRecord, ProteinSearch, ProteinSequence, ResidueIndex, ResidueRange,
+    SearchMode,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -15,7 +18,7 @@ use gpui::{
     component::{
         ActiveTheme, Selectable, Sizable,
         button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
     },
     div, px,
 };
@@ -43,12 +46,6 @@ enum ResidueColor {
     Polarity,
     Charge,
     Hydropathy,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Editor {
-    Annotation(Option<usize>),
-    Sequence,
 }
 
 struct ProteinHistory {
@@ -89,9 +86,7 @@ pub(crate) struct ProteinViewer {
     feature_sort: features::Sort,
     feature_index: Option<usize>,
     tracks: features::Tracks,
-    editor: Option<Editor>,
-    editor_input: Entity<InputState>,
-    editor_note: Option<String>,
+    editor: Editor,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,8 +103,8 @@ impl ProteinViewer {
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter by name, type, source, or evidence")
         });
-        let editor_input = cx.new(|cx| InputState::new(window, cx));
-        let subscriptions = vec![
+        let editor = Editor::new(window, cx);
+        let mut subscriptions = vec![
             cx.subscribe(&find, |this, _, event, cx| match event {
                 InputEvent::PressEnter { shift, .. } => {
                     if this.matches.is_empty() {
@@ -134,12 +129,8 @@ impl ProteinViewer {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&editor_input, |this, _, event, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.apply_edit(cx);
-                }
-            }),
         ];
+        subscriptions.extend(editor.subscribe(cx));
 
         let history = records
             .iter()
@@ -181,9 +172,7 @@ impl ProteinViewer {
             feature_sort: features::Sort::default(),
             feature_index: None,
             tracks: features::Tracks::default(),
-            editor: None,
-            editor_input,
-            editor_note: None,
+            editor,
             _subscriptions: subscriptions,
         }
     }
@@ -194,6 +183,10 @@ impl ProteinViewer {
 
     pub(crate) fn records(&self) -> &[ProteinRecord] {
         &self.records
+    }
+
+    pub(crate) fn active_index(&self) -> usize {
+        self.record
     }
 
     pub(crate) fn selection(&self) -> Option<ResidueRange> {
@@ -268,7 +261,7 @@ impl ProteinViewer {
             self.anchor = None;
             self.focus_residue = None;
             self.feature_index = None;
-            self.editor = None;
+            self.editor.close();
             self.tracks = features::Tracks::default();
             self.clear_find();
             self.sequence_scroll = UniformListScrollHandle::new();
@@ -490,80 +483,9 @@ impl ProteinViewer {
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.clear_find();
-        self.editor = None;
-        self.editor_note = None;
+        self.editor.close();
         cx.emit(ProteinViewerEvent::RecordChanged);
         cx.notify();
-    }
-
-    fn begin_edit(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        let value = match editor {
-            Editor::Annotation(Some(index)) => self
-                .active_record()
-                .and_then(|record| record.features.get(index))
-                .map(|feature| feature.label.clone())
-                .unwrap_or_default(),
-            Editor::Sequence => self
-                .selection
-                .and_then(|range| self.active_record()?.sequence.slice(range))
-                .map(|slice| String::from_utf8_lossy(slice).into_owned())
-                .unwrap_or_default(),
-            Editor::Annotation(None) => String::new(),
-        };
-        self.editor = Some(editor);
-        self.editor_note = None;
-        self.editor_input
-            .update(cx, |input, cx| input.set_value(value, window, cx));
-        cx.notify();
-    }
-
-    fn apply_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor else {
-            return;
-        };
-        let Some(mut updated) = self.active_record().cloned() else {
-            return;
-        };
-        let value = self.editor_input.read(cx).value();
-        if matches!(editor, Editor::Annotation(_)) && value.trim().is_empty() {
-            self.editor_note = Some("Enter an annotation name.".into());
-            cx.notify();
-            return;
-        }
-        match editor {
-            Editor::Annotation(Some(index)) => {
-                if let Some(feature) = updated.features.get_mut(index) {
-                    feature.label = value.trim().into();
-                }
-            }
-            Editor::Annotation(None) => {
-                let Some(range) = self.selection else {
-                    return;
-                };
-                updated.features.push(ProteinFeature::new(
-                    FeatureKind::Other("Annotation".into()),
-                    value.trim(),
-                    FeatureLocation::Span(range),
-                ));
-                self.feature_index = Some(updated.features.len() - 1);
-            }
-            Editor::Sequence => {
-                let Some(range) = self.selection else {
-                    return;
-                };
-                match updated.replace_residues(range, value.trim().as_bytes()) {
-                    Ok(()) => {}
-                    Err(err) => {
-                        self.editor_note = Some(err.to_string());
-                        cx.notify();
-                        return;
-                    }
-                }
-                self.feature_index = None;
-            }
-        }
-        self.replace_record(updated, cx);
-        self.select(self.selection, cx);
     }
 
     fn render_records(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -700,53 +622,10 @@ impl ProteinViewer {
             .child(self.button(
                 "protein-annotate",
                 "Annotate",
-                cx.listener(|this, _, window, cx| {
-                    this.begin_edit(Editor::Annotation(None), window, cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.begin_edit(EditTarget::Create(selection), window, cx);
                 }),
             ))
-    }
-
-    fn edit_form(&self, cx: &Context<Self>) -> Div {
-        let Some(editor) = self.editor else {
-            return div();
-        };
-        let label = match editor {
-            Editor::Annotation(_) => "Annotation name",
-            Editor::Sequence => "Replacement sequence",
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .p(px(8.))
-            .bg(cx.theme().muted)
-            .child(label)
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.editor_input).small()),
-                    )
-                    .child(self.button(
-                        "protein-edit-save",
-                        "Save",
-                        cx.listener(|this, _, _, cx| this.apply_edit(cx)),
-                    ))
-                    .child(self.button(
-                        "protein-edit-cancel",
-                        "Cancel",
-                        cx.listener(|this, _, _, cx| {
-                            this.editor = None;
-                            this.editor_note = None;
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .children(self.editor_note.clone())
     }
 }
 

@@ -304,14 +304,18 @@ fn plot(profile: Arc<Profile>, cx: &App) -> impl IntoElement {
                             for sample in &profile.samples {
                                 let middle = sample.first + (sample.last - sample.first) / 2;
                                 let point = point(x(middle), y(sample.average));
-                                if previous.is_some_and(|last| last + 1 == sample.first) {
+                                if previous.is_some_and(|(last, segment)| {
+                                    last + 1 == sample.first
+                                        && sample.peptide_segment == Some(segment)
+                                }) {
                                     line.line_to(point);
                                 } else {
                                     line.move_to(point);
                                 }
                                 spread.move_to(gpui::point(x(middle), y(sample.high) - px(1.)));
                                 spread.line_to(gpui::point(x(middle), y(sample.low) + px(1.)));
-                                previous = Some(sample.last);
+                                previous =
+                                    sample.peptide_segment.map(|segment| (sample.last, segment));
                             }
                             if let Ok(path) = spread.build() {
                                 window.paint_path(path, accent);

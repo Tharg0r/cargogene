@@ -265,6 +265,42 @@ pub enum FeatureLocation {
 }
 
 impl FeatureLocation {
+    /// Parse exact positions that start at one.
+    pub fn from_position_text(text: &str) -> Option<Self> {
+        fn point(text: &str) -> Option<ResidueIndex> {
+            ResidueIndex::from_one_based(text.trim().parse().ok()?)
+        }
+
+        fn segment(text: &str) -> Option<ResidueRange> {
+            if let Some((start, end)) = text
+                .split_once("..")
+                .or_else(|| text.split_once(['-', '–']))
+            {
+                let start = point(start)?;
+                let end = point(end)?;
+                ResidueRange::from_one_based(start.one_based(), end.one_based())
+            } else {
+                ResidueRange::single(point(text)?)
+            }
+        }
+
+        if let Some((first, second)) = text.split_once(['~', '↔']) {
+            let (first, second) = (point(first)?, point(second)?);
+            return (first != second).then_some(Self::Bond(first, second));
+        }
+        if text.contains([',', ';']) {
+            return text
+                .split([',', ';'])
+                .map(segment)
+                .collect::<Option<_>>()
+                .map(Self::Segments);
+        }
+        if let Some(site) = point(text) {
+            return Some(Self::Site(site));
+        }
+        segment(text).map(Self::Span)
+    }
+
     pub fn bounds(&self) -> Option<ResidueRange> {
         match self {
             Self::Unmapped(_) => None,
@@ -286,6 +322,41 @@ impl FeatureLocation {
             Self::Site(site) => *site == residue,
             Self::Bond(a, b) => *a == residue || *b == residue,
             Self::Segments(spans) => spans.iter().any(|span| span.contains(residue)),
+        }
+    }
+
+    /// Count occupied residue bins for one feature.
+    ///
+    /// Count each bin at most once. A bond occupies its two sites. A compound
+    /// location occupies its segments. Leave gaps between sites and segments.
+    pub fn count_bins<const BINS: usize>(&self, length: usize, totals: &mut [usize; BINS]) {
+        if BINS == 0 || self.bounds().is_none_or(|range| range.end() > length) {
+            return;
+        }
+        let bin = |offset: usize| (offset as u128 * BINS as u128 / length as u128) as usize;
+        let mut occupied = [false; BINS];
+        let mut add_range = |range: ResidueRange| {
+            let start = bin(range.start().offset());
+            let end = bin(range.end() - 1);
+            occupied[start..=end].fill(true);
+        };
+        let mut add_site = |site| {
+            if let Some(range) = ResidueRange::single(site) {
+                add_range(range);
+            }
+        };
+        match self {
+            Self::Span(range) => add_range(*range),
+            Self::Site(site) => add_site(*site),
+            Self::Bond(a, b) => {
+                add_site(*a);
+                add_site(*b);
+            }
+            Self::Segments(ranges) => ranges.iter().copied().for_each(add_range),
+            Self::Unmapped(_) => {}
+        }
+        for (total, is_occupied) in totals.iter_mut().zip(occupied) {
+            *total = total.saturating_add(usize::from(is_occupied));
         }
     }
 }
@@ -366,6 +437,34 @@ impl FeatureGroup {
 }
 
 impl FeatureKind {
+    pub fn from_name(name: &str) -> Self {
+        const NAMED: [FeatureKind; 18] = [
+            FeatureKind::Domain,
+            FeatureKind::Family,
+            FeatureKind::Repeat,
+            FeatureKind::Motif,
+            FeatureKind::ActiveSite,
+            FeatureKind::BindingSite,
+            FeatureKind::MetalBinding,
+            FeatureKind::Modification,
+            FeatureKind::DisulfideBond,
+            FeatureKind::CrossLink,
+            FeatureKind::Cleavage,
+            FeatureKind::Chain,
+            FeatureKind::Transmembrane,
+            FeatureKind::Disorder,
+            FeatureKind::LowComplexity,
+            FeatureKind::SecondaryStructure,
+            FeatureKind::Variant,
+            FeatureKind::Exon,
+        ];
+        let name = name.trim();
+        NAMED
+            .into_iter()
+            .find(|kind| kind.name().eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| Self::Other(name.into()))
+    }
+
     pub fn group(&self) -> FeatureGroup {
         match self {
             Self::Domain | Self::Family | Self::Repeat => FeatureGroup::Domains,
@@ -408,6 +507,42 @@ impl FeatureKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotation_positions_preserve_exact_shapes() {
+        let bond = FeatureLocation::Bond(ResidueIndex::new(1), ResidueIndex::new(8));
+        assert_eq!(
+            FeatureLocation::from_position_text("2~9"),
+            Some(bond.clone())
+        );
+        assert_eq!(
+            FeatureLocation::from_position_text(&bond.to_string()),
+            Some(bond)
+        );
+        assert_eq!(
+            FeatureLocation::from_position_text(" 3, 5-7 "),
+            Some(FeatureLocation::Segments(vec![
+                ResidueRange::new(2, 3).unwrap(),
+                ResidueRange::new(4, 7).unwrap(),
+            ]))
+        );
+        assert!(FeatureLocation::from_position_text("0").is_none());
+        assert!(FeatureLocation::from_position_text("<2..>4").is_none());
+    }
+
+    #[test]
+    fn feature_density_counts_sites_and_segments_once_per_bin() {
+        let bond = FeatureLocation::Bond(ResidueIndex::new(0), ResidueIndex::new(99));
+        let compound = FeatureLocation::Segments(vec![
+            ResidueRange::new(0, 3).unwrap(),
+            ResidueRange::new(4, 5).unwrap(),
+            ResidueRange::new(50, 51).unwrap(),
+        ]);
+        let mut bins = [0; 10];
+        bond.count_bins(100, &mut bins);
+        compound.count_bins(100, &mut bins);
+        assert_eq!(bins, [2, 0, 0, 0, 0, 1, 0, 0, 0, 1]);
+    }
 
     #[test]
     fn keeps_source_symbols_and_maps_ungapped_residues() {
