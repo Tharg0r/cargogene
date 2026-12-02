@@ -336,12 +336,29 @@ impl Client {
         cancel: &AtomicBool,
     ) -> Result<StructureAsset, Error> {
         let coordinates_url = alphafold_asset_url(&model.coordinates_url, ".cif")?;
+        let identity = alphafold_file_identity(&coordinates_url, "-model_v", ".cif")
+            .filter(|identity| {
+                identity.0 == model.id
+                    && model
+                        .version
+                        .as_deref()
+                        .is_none_or(|version| version.parse::<u32>().ok() == Some(identity.1))
+            })
+            .ok_or(Error::Data(
+                "The AlphaFold coordinate file does not match the selected model and release.",
+            ))?;
         let response = self.transport.get(
             coordinates_url.as_str(),
             Accept::Binary,
             ASSET_LIMIT,
             cancel,
         )?;
+        if !matches_alphafold_file(&response.provenance.url, "-model_v", ".cif", identity) {
+            return Err(Error::Data(
+                "The retrieved AlphaFold coordinate file does not match the selected model and release.",
+            ));
+        }
+        let release = identity.1.to_string();
         let mut asset = StructureAsset {
             id: model.id.clone(),
             kind: StructureKind::Predicted,
@@ -353,19 +370,39 @@ impl Client {
             pae_provenance: None,
             warnings: Vec::new(),
         };
-        asset.provenance.release.clone_from(&model.version);
-        if let Some(url) = &model.pae_url {
-            let url = alphafold_asset_url(url, ".json")?;
-            match self
-                .transport
-                .get(url.as_str(), Accept::Json, ASSET_LIMIT, cancel)
-            {
-                Ok(response) => {
-                    asset.pae = Some(response.body);
-                    asset.pae_provenance = Some(response.provenance);
+        asset.provenance.release = Some(release.clone());
+        if let Some(address) = &model.pae_url {
+            let url = alphafold_asset_url(address, ".json").ok().filter(|url| {
+                alphafold_file_identity(url, "-predicted_aligned_error_v", ".json")
+                    == Some(identity)
+            });
+            if let Some(url) = url {
+                match self
+                    .transport
+                    .get(url.as_str(), Accept::Json, ASSET_LIMIT, cancel)
+                {
+                    Ok(mut response)
+                        if matches_alphafold_file(
+                            &response.provenance.url,
+                            "-predicted_aligned_error_v",
+                            ".json",
+                            identity,
+                        ) =>
+                    {
+                        response.provenance.release = Some(release);
+                        asset.pae = Some(response.body);
+                        asset.pae_provenance = Some(response.provenance);
+                    }
+                    Ok(_) => asset.warnings.push(
+                        "The retrieved PAE file does not match the model and release.".into(),
+                    ),
+                    Err(Error::Canceled) => return Err(Error::Canceled),
+                    Err(error) => asset.warnings.push(format!("PAE is unavailable. {error}")),
                 }
-                Err(Error::Canceled) => return Err(Error::Canceled),
-                Err(error) => asset.warnings.push(format!("PAE is unavailable. {error}")),
+            } else {
+                asset
+                    .warnings
+                    .push("The PAE file does not match the AlphaFold model and release.".into());
             }
         }
         Ok(asset)
@@ -450,6 +487,27 @@ fn alphafold_asset_url(address: &str, extension: &str) -> Result<Url, Error> {
     Ok(url)
 }
 
+fn alphafold_file_identity<'a>(
+    url: &'a Url,
+    kind: &str,
+    extension: &str,
+) -> Option<(&'a str, u32)> {
+    let name = url.path_segments()?.next_back()?.strip_suffix(extension)?;
+    let (entry, version) = name.rsplit_once(kind)?;
+    let version = version.parse().ok().filter(|&value| value > 0)?;
+    (!entry.strip_prefix("AF-")?.is_empty()).then_some((entry, version))
+}
+
+fn matches_alphafold_file(
+    address: &str,
+    kind: &str,
+    extension: &str,
+    expected: (&str, u32),
+) -> bool {
+    transport::public_url(address)
+        .is_ok_and(|url| alphafold_file_identity(&url, kind, extension) == Some(expected))
+}
+
 fn identifier(input: &str, source: &'static str) -> Result<String, Error> {
     let input = input.trim();
     let mut bytes = input.bytes();
@@ -514,6 +572,36 @@ mod tests {
         assert!(!models[0].matches_sequence(b"ADCEAMMN"));
         assert_eq!(models[1].range, None);
         assert!(!models[1].matches_sequence(b"AMMNADCE"));
+    }
+
+    #[test]
+    fn alphafold_pae_pair_keeps_fragment_and_release_identity() {
+        let coordinates = alphafold_asset_url(
+            "https://alphafold.ebi.ac.uk/files/AF-P00001-F2-model_v6.cif",
+            ".cif",
+        )
+        .unwrap();
+        let model = alphafold_file_identity(&coordinates, "-model_v", ".cif").unwrap();
+        assert_eq!(model, ("AF-P00001-F2", 6));
+        assert!(matches_alphafold_file(
+            "https://alphafold.ebi.ac.uk/files/AF-P00001-F2-predicted_aligned_error_v6.json",
+            "-predicted_aligned_error_v",
+            ".json",
+            model,
+        ));
+        for name in [
+            "AF-P00001-F1-predicted_aligned_error_v6.json",
+            "AF-P00001-F2-predicted_aligned_error_v5.json",
+            "AF-P00001-F2-confidence_v6.json",
+        ] {
+            let url = format!("https://alphafold.ebi.ac.uk/files/{name}");
+            assert!(!matches_alphafold_file(
+                &url,
+                "-predicted_aligned_error_v",
+                ".json",
+                model
+            ));
+        }
     }
 
     #[test]

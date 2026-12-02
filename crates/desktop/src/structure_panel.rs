@@ -26,6 +26,8 @@ use std::{
 };
 
 pub struct StructurePanel {
+    record_index: Option<usize>,
+    epoch: u64,
     sequence: Option<ProteinSequence>,
     selection: Option<ResidueRange>,
     reference: Option<Arc<ReferenceRecord>>,
@@ -41,7 +43,7 @@ pub struct StructurePanel {
     _pick: Option<Subscription>,
 }
 
-pub struct ResiduePicked(pub ResidueRange);
+pub struct ResiduePicked(pub Option<ResidueRange>);
 
 impl EventEmitter<ResiduePicked> for StructurePanel {}
 
@@ -71,6 +73,8 @@ impl StructurePanel {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("PDB ID or UniProt accession"));
         Self {
+            record_index: None,
+            epoch: 0,
             sequence: None,
             selection: None,
             reference: None,
@@ -89,22 +93,33 @@ impl StructurePanel {
 
     pub fn set_input(
         &mut self,
+        index: usize,
         sequence: ProteinSequence,
         selection: Option<ResidueRange>,
         reference: Option<Arc<ReferenceRecord>>,
         cx: &mut Context<Self>,
     ) {
-        let changed = self.sequence.as_ref() != Some(&sequence);
+        let changed = self.record_index != Some(index)
+            || self.sequence.as_ref() != Some(&sequence)
+            || reference_identity(self.reference.as_deref())
+                != reference_identity(reference.as_deref());
+        if changed {
+            self.cancel();
+            self.structure = None;
+            self._pick = None;
+            self.relationship = None;
+            self.models.clear();
+            self.asset_label = None;
+            self.provenance = None;
+            self.show_sources = true;
+        }
+        self.record_index = Some(index);
         self.sequence = Some(sequence);
         self.selection = selection;
         self.reference = reference;
         if let Some(view) = &self.structure {
-            let binding = changed.then(|| self.reference_sequence());
             view.update(cx, |view, cx| {
-                if let Some((sequence, range)) = binding {
-                    view.set_reference(sequence, range, cx);
-                }
-                view.set_selection(selection.map(ResidueRange::offsets), cx);
+                view.set_selection(selection.map(ResidueRange::offsets), cx)
             });
         }
         cx.notify();
@@ -136,6 +151,8 @@ impl StructurePanel {
     }
 
     fn choose_local(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.cancel();
+        let epoch = self.epoch;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -148,6 +165,9 @@ impl StructurePanel {
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
             let _ = entity.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
                 match result {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
@@ -164,6 +184,7 @@ impl StructurePanel {
     }
 
     fn cancel(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -172,6 +193,7 @@ impl StructurePanel {
 
     fn run(&mut self, request: Request, cx: &mut Context<Self>) {
         self.cancel();
+        let epoch = self.epoch;
         let pending = Arc::new(AtomicBool::new(false));
         self.cancel = Some(pending.clone());
         self.status = Some("Opening structure…".into());
@@ -182,7 +204,7 @@ impl StructurePanel {
         cx.spawn(async move |entity, cx| {
             let result = task.await;
             let _ = entity.update(cx, |this, cx| {
-                if pending.load(Ordering::Relaxed) {
+                if this.epoch != epoch || pending.load(Ordering::Relaxed) {
                     return;
                 }
                 this.cancel = None;
@@ -210,7 +232,7 @@ impl StructurePanel {
         let (reference, range) = self.reference_sequence();
         let mut warnings = asset.warnings;
         if self.relationship.is_some() && self.sequence.is_some() && reference.is_empty() {
-            warnings.push("This model does not match the current sequence.".into());
+            warnings.push("The model cannot be linked to the active protein sequence.".into());
         }
         if !warnings.is_empty() {
             self.status = Some(warnings.join(" "));
@@ -223,15 +245,22 @@ impl StructurePanel {
             view.set_selection(self.selection.map(ResidueRange::offsets), cx);
             view
         });
-        self._pick = Some(cx.subscribe(&entity, |_, _, pick: &StructurePick, cx| {
-            if let Some(range) = pick
-                .0
-                .checked_add(1)
-                .and_then(|end| ResidueRange::new(pick.0, end))
-            {
-                cx.emit(ResiduePicked(range));
-            }
-        }));
+        self._pick = Some(
+            cx.subscribe(&entity, |this, sender, pick: &StructurePick, cx| {
+                if this
+                    .structure
+                    .as_ref()
+                    .is_some_and(|active| active == &sender)
+                {
+                    let selection = pick.0.and_then(|offset| {
+                        offset
+                            .checked_add(1)
+                            .and_then(|end| ResidueRange::new(offset, end))
+                    });
+                    cx.emit(ResiduePicked(selection));
+                }
+            }),
+        );
         self.structure = Some(entity);
     }
 
@@ -424,6 +453,19 @@ impl Render for StructurePanel {
     }
 }
 
+fn reference_identity(
+    reference: Option<&ReferenceRecord>,
+) -> Option<(Database, &str, Option<&str>, &str)> {
+    reference.map(|record| {
+        (
+            record.database,
+            record.accession.as_str(),
+            record.version.as_deref(),
+            record.provenance.sha256.as_str(),
+        )
+    })
+}
+
 fn load(request: Request, cancel: &AtomicBool) -> Result<Output, String> {
     let limits = Limits::default();
     let loaded = match request {
@@ -468,7 +510,7 @@ fn load(request: Request, cancel: &AtomicBool) -> Result<Output, String> {
 
 fn parse_public(
     asset: StructureAsset,
-    relationship: Option<AlphaFoldModel>,
+    mut relationship: Option<AlphaFoldModel>,
     cancel: &AtomicBool,
 ) -> Result<Loaded, String> {
     let confidence = match asset.kind {
@@ -485,11 +527,42 @@ fn parse_public(
     )
     .map_err(|error| error.to_string())?;
     let mut warnings = asset.warnings;
-    let pae = asset.pae.and_then(|data| match Pae::parse(&data, limits) {
-        Ok(pae) => Some(Arc::new(pae)),
-        Err(error) => {
-            warnings.push(format!("Predicted aligned error unavailable. {error}"));
-            None
+    if confidence == ConfidenceSource::AlphaFold
+        && !structure
+            .entry_id()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&asset.id))
+    {
+        return Err("The AlphaFold coordinate entry ID does not match the selected model.".into());
+    }
+    let peptides = structure
+        .model_numbers()
+        .next()
+        .and_then(|model| structure.deposited_peptides(model));
+    if let Some(model) = &mut relationship
+        && let Some(sequence) = model.sequence.as_ref()
+        && !matches!(peptides.as_deref(), Some([peptide]) if peptide.eq_ignore_ascii_case(sequence))
+    {
+        model.sequence = None;
+        model.range = None;
+        warnings
+            .push("The deposited peptide does not match the AlphaFold sequence metadata.".into());
+    }
+    let pae = asset.pae.and_then(|data| {
+        let residues = peptides
+            .as_ref()
+            .map(|chains| chains.iter().map(Vec::len).sum());
+        match Pae::parse(&data, limits) {
+            Ok(pae) if residues == Some(pae.size()) => Some(Arc::new(pae)),
+            Ok(_) => {
+                warnings.push(
+                    "The PAE matrix size does not match the deposited model residues.".into(),
+                );
+                None
+            }
+            Err(error) => {
+                warnings.push(format!("Predicted aligned error unavailable. {error}"));
+                None
+            }
         }
     });
     Ok(Loaded {
@@ -500,4 +573,81 @@ fn parse_public(
         provenance: Some(asset.provenance),
         relationship,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Loaded, parse_public};
+    use cargogene_protein_reference::{AlphaFoldModel, Provenance, StructureAsset, StructureKind};
+    use std::sync::atomic::AtomicBool;
+
+    const FRAGMENT: &str = "data_AF-P00001-F2
+_entry.id AF-P00001-F2
+loop_
+_entity.id
+_entity.type
+1 polymer
+loop_
+_entity_poly.entity_id
+_entity_poly.type
+_entity_poly.pdbx_seq_one_letter_code_can
+1 'polypeptide(L)' GAS
+loop_
+_atom_site.label_asym_id
+_atom_site.label_comp_id
+_atom_site.label_atom_id
+_atom_site.type_symbol
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+A GLY CA C 1 1 0.0 0.0 0.0
+A SER CA C 1 3 4.0 0.0 0.0
+";
+
+    fn fragment(pae: &[u8], sequence: &[u8]) -> Loaded {
+        let provenance = Provenance {
+            url: "https://alphafold.ebi.ac.uk/files/AF-P00001-F2-model_v6.cif".into(),
+            release: Some("6".into()),
+            retrieved_at_unix: 0,
+            sha256: "test".into(),
+        };
+        let model = AlphaFoldModel {
+            id: "AF-P00001-F2".into(),
+            version: Some("6".into()),
+            sequence: Some(sequence.to_vec()),
+            range: Some(4..7),
+            coordinates_url: provenance.url.clone(),
+            pae_url: None,
+        };
+        let asset = StructureAsset {
+            id: model.id.clone(),
+            kind: StructureKind::Predicted,
+            coordinates: FRAGMENT.as_bytes().to_vec(),
+            pae: Some(pae.to_vec()),
+            sequence: model.sequence.clone(),
+            range: model.range.clone(),
+            provenance,
+            pae_provenance: None,
+            warnings: Vec::new(),
+        };
+        parse_public(asset, Some(model), &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn pae_axis_uses_the_deposited_fragment_including_missing_atoms() {
+        let loaded = fragment(
+            br#"{"predicted_aligned_error":[[0,2,3],[2,0,2],[3,2,0]]}"#,
+            b"GAS",
+        );
+        assert_eq!(loaded.pae.unwrap().size(), 3);
+        assert_eq!(loaded.relationship.unwrap().range, Some(4..7));
+        assert!(loaded.warnings.is_empty());
+
+        let loaded = fragment(br#"{"predicted_aligned_error":[[0,2],[2,0]]}"#, b"GAT");
+        assert!(loaded.pae.is_none());
+        assert!(loaded.relationship.unwrap().range.is_none());
+        assert_eq!(loaded.warnings.len(), 2);
+    }
 }

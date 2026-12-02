@@ -59,6 +59,24 @@ pub fn read_proteins(
         Ok(())
     })?;
     finish(&mut current, None, &mut records)?;
+    if fasta {
+        let revision = document
+            .revision
+            .iter()
+            .fold(String::with_capacity(71), |mut hex, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{byte:02x}");
+                hex
+            });
+        for (index, record) in records.iter_mut().enumerate() {
+            record.source = Some(SourceReference {
+                database: "Local FASTA".into(),
+                accession: format!("{} · record {}", record.name, index + 1),
+                release: Some(format!("sha256:{revision}")),
+                url: None,
+            });
+        }
+    }
     Ok(records)
 }
 
@@ -150,7 +168,18 @@ fn finish(
 
 fn annotate(annotation: Annotation, record: &ProteinRecord) -> ProteinFeature {
     let kind = match annotation.kind.as_str() {
-        "Region" | "domain" => FeatureKind::Domain,
+        "domain" => FeatureKind::Domain,
+        "Region"
+            if annotation.qualifiers.iter().any(|field| {
+                field.key == "db_xref"
+                    && field
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| value.trim_start_matches('"').starts_with("CDD:"))
+            }) =>
+        {
+            FeatureKind::Domain
+        }
         "repeat_region" => FeatureKind::Repeat,
         "mat_peptide" => FeatureKind::Chain,
         "sig_peptide" | "propeptide" => FeatureKind::Cleavage,
@@ -188,18 +217,16 @@ fn annotate(annotation: Annotation, record: &ProteinRecord) -> ProteinFeature {
                 .flatten()
         })
         .collect();
-    let details = annotation
-        .qualifiers
-        .into_iter()
-        .map(|field| {
+    let details = std::iter::once(format!("INSDC location · {}", annotation.location))
+        .chain(annotation.qualifiers.into_iter().map(|field| {
             field.value.map_or_else(
                 || field.key.clone(),
                 |value| format!("{} · {}", field.key, unquote(&value)),
             )
-        })
+        }))
         .collect::<Vec<_>>()
         .join("\n");
-    feature.description = (!details.is_empty()).then_some(details);
+    feature.description = Some(details);
     feature
 }
 
@@ -293,7 +320,7 @@ mod tests {
         assert_eq!(explicit[0].description.as_deref(), Some("a description"));
         assert_eq!(explicit[1].sequence.symbols(), b"M?-AC*");
         let mut output = Vec::new();
-        crate::write_fasta(&explicit[0], explicit[0].sequence.symbols(), &mut output).unwrap();
+        crate::write_fasta(&explicit[0], &mut output).unwrap();
         assert_eq!(&output, b">ambiguous a description\nACGT\n");
     }
 

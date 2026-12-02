@@ -8,7 +8,7 @@ const CHAIN_COLORS: [u32; 8] = [
     0x498c82, 0x9871ad, 0xbf8d4a, 0x517fac, 0xb7616c, 0x728a4b, 0x528fa1, 0x9c7565,
 ];
 const SELECTION: u32 = 0xffc167;
-pub(super) const ATOM_DISPLAY_LIMIT: usize = 14_000;
+const ATOM_DISPLAY_LIMIT: usize = 14_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Representation {
@@ -215,6 +215,39 @@ pub(super) struct DisplayOptions {
     pub(super) confidence: bool,
 }
 
+impl DisplayOptions {
+    fn includes_chain(&self, chain: usize) -> bool {
+        self.selected_chain.is_none_or(|selected| selected == chain)
+    }
+
+    fn includes_residue(&self, residue: &Residue) -> bool {
+        (!residue.is_water || self.water) && (!residue.is_ligand || self.ligands)
+    }
+
+    fn draws_trace(&self, residue: &Residue) -> bool {
+        self.representation.uses_trace() && residue.amino_acid.is_some()
+    }
+
+    pub(super) fn atoms_exceed_limit(&self, scene: &Scene) -> bool {
+        self.representation != Representation::Surface
+            && scene
+                .chains
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.includes_chain(*index))
+                .flat_map(|(_, chain)| &chain.residues)
+                .filter(|residue| self.includes_residue(residue) && !self.draws_trace(residue))
+                .flat_map(|residue| &residue.atoms)
+                .filter(|atom| shows_element(&atom.element))
+                .nth(ATOM_DISPLAY_LIMIT)
+                .is_some()
+    }
+}
+
+fn shows_element(element: &str) -> bool {
+    !matches!(element, "H" | "D")
+}
+
 impl Frame {
     pub(super) fn build(
         scene: &Scene,
@@ -233,7 +266,8 @@ impl Frame {
                     atom: sample.atom,
                 };
                 let residue = &scene.chains[sample.chain].residues[sample.residue];
-                let color = residue_color(map, options, address, residue);
+                let color =
+                    residue_color(map, options, address, residue, chain_color(address.chain));
                 let [x, y, z] = projection.axes(sample.normal.map(f64::from));
                 let light = (0.25 * -x + 0.34 * y + 0.9 * z).clamp(0.0, 1.0);
                 shapes.push(Shape::Dot(Dot {
@@ -246,17 +280,13 @@ impl Frame {
             sort_and_measure(&mut shapes, scene, options, &projection);
             return Self { bounds, shapes };
         }
-        let mut drawn_atoms = 0;
         for (chain_index, chain) in scene.chains.iter().enumerate() {
-            if options
-                .selected_chain
-                .is_some_and(|selected| selected != chain_index)
-            {
+            if !options.includes_chain(chain_index) {
                 continue;
             }
             let mut last = None;
             for (residue_index, residue) in chain.residues.iter().enumerate() {
-                if (residue.is_water && !options.water) || (residue.is_ligand && !options.ligands) {
+                if !options.includes_residue(residue) {
                     continue;
                 }
                 let selected =
@@ -272,9 +302,7 @@ impl Frame {
                     residue: residue_index,
                     atom,
                 };
-                let color = residue_color(map, options, address(0), residue);
-                let backbone = options.representation.uses_trace() && residue.amino_acid.is_some();
-                if backbone {
+                if options.draws_trace(residue) {
                     let Some((index, atom)) = residue
                         .atoms
                         .iter()
@@ -284,44 +312,44 @@ impl Frame {
                         last = None;
                         continue;
                     };
+                    let color = residue_color(
+                        map,
+                        options,
+                        address(index),
+                        residue,
+                        chain_color(chain_index),
+                    );
                     let current = projection.point(atom.position);
-                    if let Some((previous_projection, previous_position, previous_residue)) = last {
-                        if adjacent(previous_residue, residue)
-                            && distance(previous_position, atom.position) <= 4.8
-                        {
-                            if options.representation == Representation::Cartoon {
-                                if let Some(ribbon) = cartoon(
-                                    &projection,
-                                    previous_projection,
-                                    current,
-                                    previous_residue,
-                                    residue,
-                                    color,
-                                ) {
-                                    shapes.push(Shape::Ribbon(ribbon));
-                                }
-                            } else {
-                                shapes.push(Shape::Segment(Segment {
-                                    start: previous_projection,
-                                    end: current,
-                                    color,
-                                    width: px(3.0),
-                                }));
+                    if let Some((previous_projection, previous_position, previous_residue)) = last
+                        && adjacent(previous_residue, residue)
+                        && distance(previous_position, atom.position) <= 4.8
+                    {
+                        if options.representation == Representation::Cartoon {
+                            if let Some(ribbon) = cartoon(
+                                &projection,
+                                previous_projection,
+                                current,
+                                previous_residue,
+                                residue,
+                                color,
+                            ) {
+                                shapes.push(Shape::Ribbon(ribbon));
                             }
+                        } else {
+                            shapes.push(Shape::Segment(Segment {
+                                start: previous_projection,
+                                end: current,
+                                color,
+                                width: px(3.0),
+                            }));
                         }
                     }
                     let marked = options.selected_atom == Some(address(index));
-                    let radius = if selected || marked {
-                        5.0
-                    } else if options.representation.uses_trace() {
-                        2.5
-                    } else {
-                        2.7
-                    };
+                    let radius = if selected || marked { 5.0 } else { 2.5 };
                     shapes.push(Shape::Dot(Dot {
                         projection: current,
                         radius: px(radius),
-                        color: if marked { SELECTION } else { color },
+                        color,
                         address: address(index),
                     }));
                     last = Some((current, atom.position, residue));
@@ -329,24 +357,21 @@ impl Frame {
                 }
                 last = None;
                 for (index, atom) in residue.atoms.iter().enumerate() {
-                    if drawn_atoms >= ATOM_DISPLAY_LIMIT
-                        || atom.element == "H"
-                        || atom.element == "D"
-                    {
+                    if !shows_element(&atom.element) {
                         continue;
                     }
-                    drawn_atoms += 1;
                     let radius = if options.representation == Representation::SpaceFill {
                         (projection.scale * atomic_radius(&atom.element)).max(1.0) as f32
                     } else {
                         3.1
                     };
-                    let emphasized = selected || options.selected_atom == Some(address(index));
-                    let color = if emphasized {
-                        SELECTION
-                    } else {
-                        element_color(&atom.element)
-                    };
+                    let color = residue_color(
+                        map,
+                        options,
+                        address(index),
+                        residue,
+                        element_color(&atom.element),
+                    );
                     shapes.push(Shape::Dot(Dot {
                         projection: projection.point(atom.position),
                         radius: px(radius),
@@ -480,6 +505,7 @@ fn residue_color(
     options: &DisplayOptions,
     address: AtomAddress,
     residue: &Residue,
+    fallback: u32,
 ) -> u32 {
     let selected = map
         .sequence_offset(address.chain, address.residue)
@@ -494,8 +520,12 @@ fn residue_color(
     } else if options.confidence {
         confidence_color(residue.plddt)
     } else {
-        CHAIN_COLORS[address.chain % CHAIN_COLORS.len()]
+        fallback
     }
+}
+
+fn chain_color(index: usize) -> u32 {
+    CHAIN_COLORS[index % CHAIN_COLORS.len()]
 }
 
 fn cartoon(
@@ -593,5 +623,99 @@ fn atomic_radius(element: &str) -> f64 {
         "S" | "P" => 1.80,
         "H" => 1.20,
         _ => 1.65,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ATOM_DISPLAY_LIMIT, AtomAddress, Camera, DisplayOptions, Representation, SELECTION,
+        confidence_color, element_color, residue_color,
+    };
+    use cargogene_structure::{Atom, Chain, Residue, ResidueMap, Scene};
+
+    fn options() -> DisplayOptions {
+        DisplayOptions {
+            camera: Camera::default(),
+            representation: Representation::Cartoon,
+            selected_chain: None,
+            selection: None,
+            selected_atom: None,
+            measurement: None,
+            ligands: true,
+            water: false,
+            confidence: false,
+        }
+    }
+
+    fn ligand(count: usize) -> Residue {
+        Residue {
+            name: "LIG".to_owned(),
+            author_number: 1,
+            insertion: None,
+            sequence_offset: None,
+            amino_acid: None,
+            secondary: None,
+            plddt: Some(87.0),
+            is_water: false,
+            is_ligand: true,
+            atoms: (0..count)
+                .map(|_| Atom {
+                    name: "C1".to_owned(),
+                    element: "C".to_owned(),
+                    position: [0.0; 3],
+                    occupancy: 1.0,
+                    b_factor: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn trace_views_apply_the_visible_atom_limit_to_ligands() {
+        let scene = Scene {
+            chains: vec![Chain {
+                label: "A".into(),
+                author: "A".into(),
+                instance: "A".into(),
+                sequence: Vec::new(),
+                declared_sequence: false,
+                residues: vec![ligand(ATOM_DISPLAY_LIMIT + 1)],
+            }],
+        };
+        let mut options = options();
+        assert!(options.atoms_exceed_limit(&scene));
+        options.representation = Representation::Backbone;
+        assert!(options.atoms_exceed_limit(&scene));
+        options.ligands = false;
+        assert!(!options.atoms_exceed_limit(&scene));
+    }
+
+    #[test]
+    fn confidence_color_takes_priority_over_atom_element_color() {
+        let scene = Scene { chains: Vec::new() };
+        let map = ResidueMap::new(&scene, b"", None);
+        let mut options = options();
+        let address = AtomAddress {
+            chain: 0,
+            residue: 0,
+            atom: 0,
+        };
+        let residue = ligand(0);
+        let fallback = element_color("C");
+        assert_eq!(
+            residue_color(&map, &options, address, &residue, fallback),
+            fallback
+        );
+        options.confidence = true;
+        assert_eq!(
+            residue_color(&map, &options, address, &residue, fallback),
+            confidence_color(residue.plddt)
+        );
+        options.selected_atom = Some(address);
+        assert_eq!(
+            residue_color(&map, &options, address, &residue, fallback),
+            SELECTION
+        );
     }
 }

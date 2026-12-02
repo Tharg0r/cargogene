@@ -42,6 +42,11 @@ pub fn read_blastp(
     cancel: &AtomicBool,
 ) -> io::Result<BlastReport> {
     check_cancel(cancel)?;
+    if query.sequence.has_internal_stop() {
+        return Err(invalid(
+            "Select a single peptide for BLASTP query coordinates.",
+        ));
+    }
     if !path.metadata()?.is_file() {
         return Err(invalid("Select a regular file."));
     }
@@ -58,6 +63,7 @@ pub fn read_blastp(
     let mut rows = 0usize;
     let mut skipped_rows = 0usize;
     let mut hits = Vec::new();
+    let exported_id = crate::fasta_identifier(query);
     loop {
         check_cancel(cancel)?;
         line.clear();
@@ -89,7 +95,10 @@ pub fn read_blastp(
         }
         let fields = standard_fields(row).map_err(|message| row_error(source_line, message))?;
         let query_id = fields[0];
-        if query_id != query.name && query.accession.as_deref() != Some(query_id) {
+        if query_id != exported_id
+            && query_id != query.name
+            && query.accession.as_deref() != Some(query_id)
+        {
             skipped_rows += 1;
             continue;
         }
@@ -280,5 +289,29 @@ mod tests {
     fn bounds_long_rows_and_allows_an_empty_report() {
         assert!(read(&vec![b'A'; MAX_LINE_BYTES + 2], false).is_err());
         assert!(read(b"", false).unwrap().hits.is_empty());
+    }
+
+    #[test]
+    fn matches_the_exported_identifier_of_a_fragment() {
+        let parent = ProteinRecord::new(
+            "Long protein name",
+            ProteinSequence::new(*b"ACDEFGHIK").unwrap(),
+        );
+        let fragment = parent.extract(ResidueRange::new(1, 8).unwrap()).unwrap();
+        let mut fasta = Vec::new();
+        crate::write_fasta(&fragment, &mut fasta).unwrap();
+        let header = std::str::from_utf8(&fasta).unwrap().lines().next().unwrap();
+        let identifier = header
+            .strip_prefix('>')
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert!(header.contains("Long protein name"));
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "{}", ROW.replace("XP_001.2", identifier)).unwrap();
+        let report = read_blastp(file.path(), &fragment, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.hits[0].query_id, identifier);
+        assert!(read_blastp(file.path(), &parent, &AtomicBool::new(false)).is_err());
     }
 }

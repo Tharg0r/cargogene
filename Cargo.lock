@@ -996,6 +996,8 @@ dependencies = [
  "command-group",
  "gb-io",
  "pdf-writer",
+ "serde",
+ "serde_json",
  "sha2 0.11.2",
  "tempfile",
  "usvg 0.46.0",

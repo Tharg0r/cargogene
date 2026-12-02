@@ -10,7 +10,7 @@ use cargogene_protein_reference::{
 };
 use cargogene_protein_workbench::{
     Translation, fasta_losses, read_predictions, save, write_fasta, write_feature_csv,
-    write_feature_pdf, write_feature_svg,
+    write_feature_pdf, write_feature_svg, write_working_protein,
 };
 use gpui::{component::ActiveTheme, prelude::FluentBuilder, *};
 use std::{
@@ -74,6 +74,7 @@ pub struct ProteinDocument {
 
 #[derive(Clone, Copy)]
 enum Export {
+    Working,
     Fasta,
     Csv,
     Svg,
@@ -83,6 +84,7 @@ enum Export {
 impl Export {
     fn label(self) -> &'static str {
         match self {
+            Self::Working => "Save working protein…",
             Self::Fasta => "Sequence FASTA…",
             Self::Csv => "Features CSV…",
             Self::Svg => "Feature map SVG…",
@@ -92,6 +94,7 @@ impl Export {
 
     fn filename(self, selection: Option<ResidueRange>) -> &'static str {
         match self {
+            Self::Working => "protein.cgprotein",
             Self::Fasta if selection.is_some() => "selection.faa",
             Self::Fasta => "protein.faa",
             Self::Csv => "protein-features.csv",
@@ -101,11 +104,19 @@ impl Export {
     }
 }
 
-pub struct ProteinExtracted(pub ProteinRecord);
+pub struct ProteinExtracted(pub Box<ProteinRecord>);
 pub struct ProteinOpened(pub Arc<ReferenceRecord>);
 
 impl EventEmitter<ProteinExtracted> for ProteinDocument {}
 impl EventEmitter<ProteinOpened> for ProteinDocument {}
+
+impl Drop for ProteinDocument {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.prediction_job {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 impl ProteinDocument {
     pub fn new(
@@ -152,10 +163,22 @@ impl ProteinDocument {
         let structure_subscription =
             cx.subscribe(&structure, |this, _, residue: &ResiduePicked, cx| {
                 this.viewer
-                    .update(cx, |viewer, cx| viewer.select(Some(residue.0), cx));
+                    .update(cx, |viewer, cx| viewer.select(residue.0, cx));
             });
         let reference_subscription = cx.subscribe(&references, |this, _, event, cx| match event {
             ReferenceEvent::Open(record) => cx.emit(ProteinOpened(record.clone())),
+            ReferenceEvent::Compare(anchor, target) => {
+                if this
+                    .current_reference(cx)
+                    .is_some_and(|record| Arc::ptr_eq(&record, anchor))
+                {
+                    this.show_homology = false;
+                    this.set_pane(Pane::Compare, cx);
+                    this.comparison.update(cx, |view, cx| {
+                        view.select_related(target.as_ref().clone(), cx)
+                    });
+                }
+            }
             ReferenceEvent::InterPro(requested, overlay) => {
                 let Some(local) = this.viewer.read(cx).active_record() else {
                     return;
@@ -188,7 +211,7 @@ impl ProteinDocument {
                 this.refresh_properties(cx);
             }
             this.refresh_references(cx);
-            if this.pane == Pane::Structure {
+            if this.pane == Pane::Structure || matches!(event, ProteinViewerEvent::RecordChanged) {
                 this.refresh_structure(cx);
             }
             if this.pane == Pane::Compare && matches!(event, ProteinViewerEvent::RecordChanged) {
@@ -247,9 +270,10 @@ impl ProteinDocument {
         };
         let sequence = record.sequence.clone();
         let range = viewer.selection();
+        let index = viewer.active_index();
         let reference = self.current_reference(cx);
         self.structure.update(cx, |panel, cx| {
-            panel.set_input(sequence, range, reference, cx)
+            panel.set_input(index, sequence, range, reference, cx)
         });
     }
 
@@ -420,11 +444,19 @@ impl ProteinDocument {
                 cx.background_executor()
                     .spawn(async move {
                         save(&path, |output| match format {
+                            Export::Working => write_working_protein(&record, output),
                             Export::Fasta => {
-                                let symbols = selection
-                                    .and_then(|range| record.sequence.slice(range))
-                                    .unwrap_or_else(|| record.sequence.symbols());
-                                write_fasta(&record, symbols, output)
+                                if let Some(range) = selection {
+                                    let fragment = record.extract(range).ok_or_else(|| {
+                                        io::Error::new(
+                                            io::ErrorKind::InvalidInput,
+                                            "Select a valid residue range.",
+                                        )
+                                    })?;
+                                    write_fasta(&fragment, output)
+                                } else {
+                                    write_fasta(&record, output)
+                                }
                             }
                             Export::Csv => write_feature_csv(&record, output),
                             Export::Svg => write_feature_svg(&record, output),
@@ -531,7 +563,7 @@ impl Render for ProteinDocument {
                 .child(toolbar)
                 .when(self.show_exports, |pane| pane.child(div().flex().flex_col().gap(px(4.)).py(px(6.))
                     .child(div().flex().flex_wrap().gap(px(6.)).children(
-                        [Export::Fasta, Export::Csv, Export::Svg, Export::Pdf].into_iter().map(|format| {
+                        [Export::Working, Export::Fasta, Export::Csv, Export::Svg, Export::Pdf].into_iter().map(|format| {
                             ui::action_button(format.label(), format.label(), cx.listener(
                                 move |this, _, _, cx| this.export(format, cx)
                             ), cx)
@@ -539,7 +571,7 @@ impl Render for ProteinDocument {
                     ))
                     .when(fasta_is_lossy, |pane| pane.child(
                         div().text_color(cx.theme().muted_foreground).child(
-                            "FASTA saves the sequence and its header. Features CSV saves annotations, accessions, and sources.",
+                            "FASTA saves the sequence and header. Save a working protein to reopen its annotations and sources together.",
                         )
                     ))
                 ))

@@ -1,4 +1,7 @@
-use cargogene_protein::properties::{hydropathy, residue_pi, side_chain_charge};
+use cargogene_protein::{
+    peptide_segments,
+    properties::{hydropathy, residue_pi, side_chain_charge},
+};
 use std::{
     io::{self, Write},
     sync::{
@@ -178,7 +181,7 @@ fn values(
     }
     let mut offset = 0;
     let mut pending = std::collections::VecDeque::with_capacity(parameters.window);
-    for (segment, part) in symbols.split(|&symbol| symbol == b'*').enumerate() {
+    for (segment, part) in peptide_segments(symbols).enumerate() {
         let count =
             values_in_segment(part, parameters, cancel, &mut pending, |position, value| {
                 emit(offset + position, segment + 1, value)

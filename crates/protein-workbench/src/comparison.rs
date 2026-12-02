@@ -3,11 +3,11 @@ use bio::{
     scores::blosum62,
 };
 use cargogene_protein::{
-    FeatureLocation, ProteinFeature, ProteinSequence, ResidueIndex, ResidueRange,
+    FeatureLocation, ProteinFeature, ProteinSequence, ResidueIndex, ResidueRange, peptide_segments,
 };
 use command_group::{CommandGroup, GroupChild};
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -19,6 +19,7 @@ const GAP_EXTEND: i32 = -1;
 const MAX_PAIRWISE_CELLS: usize = 8_000_000;
 const MAX_MSA_SYMBOLS: usize = 200_000;
 const MAX_MSA_OUTPUT: u64 = 8 * 1024 * 1024;
+const MAX_VERSION_OUTPUT: u64 = 4 * 1024;
 const STANDARD_RESIDUES: &[u8] = b"ACDEFGHIKLMNPQRSTVWY";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +62,14 @@ pub fn compare(
     cancel: &AtomicBool,
 ) -> io::Result<Comparison> {
     check_cancel(cancel)?;
+    if records
+        .iter()
+        .any(|(_, sequence)| sequence.has_internal_stop())
+    {
+        return Err(invalid(
+            "Select individual peptides for alignment. The input contains an internal stop.",
+        ));
+    }
     if method == ComparisonMethod::Multiple {
         multiple(records, cancel)
     } else {
@@ -172,41 +181,46 @@ fn multiple(records: &[(String, ProteinSequence)], cancel: &AtomicBool) -> io::R
     }
     drop(file);
     let executable = std::env::var_os("CARGOGENE_MAFFT").unwrap_or_else(|| "mafft".into());
-    let command = |arguments: &[&str], stdout: Stdio| {
-        Command::new(&executable)
-            .args(arguments)
+    let mafft = || {
+        let mut command = Command::new(&executable);
+        command
             .current_dir(directory.path())
             .env("TMPDIR", directory.path())
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(Stdio::null())
-            .group_spawn()
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    io::Error::new(
-                        error.kind(),
-                        "Install MAFFT or set CARGOGENE_MAFFT to its path.",
-                    )
-                } else {
-                    error
-                }
-            })
+            .stdin(Stdio::null());
+        command
     };
-    // MAFFT prints its version on standard error.
-    let version = command_output_version(&executable, directory.path(), cancel)?;
-    let child = command(
-        &[
+    let version_file = directory.path().join("version.txt");
+    read_process(
+        mafft().arg("--version"),
+        Capture::Stderr,
+        &version_file,
+        MAX_VERSION_OUTPUT,
+        cancel,
+    )?;
+    let version_contents = std::fs::read_to_string(version_file)?;
+    let version = version_contents
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| invalid("MAFFT did not report a version."))?;
+    read_process(
+        mafft().args([
             "--auto",
             "--amino",
             "--thread",
             "1",
             "--inputorder",
             "input.faa",
-        ],
-        Stdio::from(std::fs::File::create(&output)?),
+        ]),
+        Capture::Stdout,
+        &output,
+        MAX_MSA_OUTPUT,
+        cancel,
     )?;
-    wait(child, &output, cancel)?;
-    let document = cargogene_import::import(&output, cargogene_import::Limits::default(), cancel)?;
+    let limits = cargogene_import::Limits {
+        source_bytes: MAX_MSA_OUTPUT,
+        ..Default::default()
+    };
+    let document = cargogene_import::import(&output, limits, cancel)?;
     let rows = crate::read_proteins(&document, crate::LoadMode::ExplicitFasta, cancel)?;
     if rows.len() != records.len() {
         return Err(invalid("MAFFT returned a different number of rows."));
@@ -251,49 +265,60 @@ fn multiple(records: &[(String, ProteinSequence)], cancel: &AtomicBool) -> io::R
     })
 }
 
-fn command_output_version(
-    executable: &std::ffi::OsStr,
-    directory: &std::path::Path,
-    cancel: &AtomicBool,
-) -> io::Result<String> {
-    let log = directory.join("version.txt");
-    let child = Command::new(executable)
-        .arg("--version")
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&log)?)
-        .group_spawn()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                io::Error::new(
-                    error.kind(),
-                    "Install MAFFT or set CARGOGENE_MAFFT to its path.",
-                )
-            } else {
-                error
-            }
-        })?;
-    wait(child, &log, cancel)?;
-    Ok(std::fs::read_to_string(log)?
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_owned())
+enum Capture {
+    Stdout,
+    Stderr,
 }
 
-fn wait(
-    mut child: GroupChild,
-    output: &std::path::Path,
+fn read_process(
+    command: &mut Command,
+    capture: Capture,
+    path: &std::path::Path,
+    limit: u64,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
+    check_cancel(cancel)?;
+    let output = std::fs::File::create(path)?;
+    match capture {
+        Capture::Stdout => command.stdout(Stdio::piped()).stderr(Stdio::null()),
+        Capture::Stderr => command.stdout(Stdio::null()).stderr(Stdio::piped()),
+    };
+    let mut child = command.group_spawn().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::new(
+                error.kind(),
+                "Install MAFFT or set CARGOGENE_MAFFT to its path.",
+            )
+        } else {
+            error
+        }
+    })?;
+    let reader: Box<dyn Read + Send> = match capture {
+        Capture::Stdout => Box::new(child.inner().stdout.take().expect("piped output")),
+        Capture::Stderr => Box::new(child.inner().stderr.take().expect("piped output")),
+    };
+    let task = thread::Builder::new()
+        .name("mafft-output".into())
+        .spawn(move || copy_bounded(reader, output, limit));
+    let task = match task {
+        Ok(task) => task,
+        Err(error) => {
+            end_process(&mut child);
+            return Err(error);
+        }
+    };
+    let mut task = Some(task);
     let start = Instant::now();
     let result = loop {
         if let Err(error) = check_cancel(cancel) {
             break Err(error);
         }
-        if std::fs::metadata(output).is_ok_and(|metadata| metadata.len() > MAX_MSA_OUTPUT) {
-            break Err(invalid("The MAFFT result exceeds the size limit."));
+        if task.as_ref().is_some_and(|task| task.is_finished()) {
+            match task.take().expect("finished output reader").join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => break Err(error),
+                Err(_) => break Err(io::Error::other("The MAFFT output reader stopped.")),
+            }
         }
         if start.elapsed() >= Duration::from_secs(60) {
             break Err(io::Error::new(
@@ -302,15 +327,29 @@ fn wait(
             ));
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(invalid(format!("MAFFT stopped with {status}."))),
-            Ok(None) => thread::sleep(Duration::from_millis(25)),
+            Ok(Some(status)) if status.success() && task.is_none() => return Ok(()),
+            Ok(Some(status)) if !status.success() => {
+                break Err(invalid(format!("MAFFT stopped with {status}.")));
+            }
+            Ok(_) => thread::sleep(Duration::from_millis(15)),
             Err(error) => break Err(error),
         }
     };
+    end_process(&mut child);
+    result
+}
+
+fn copy_bounded(mut reader: impl Read, mut output: impl Write, limit: u64) -> io::Result<()> {
+    io::copy(&mut (&mut reader).take(limit), &mut output)?;
+    if reader.read(&mut [0])? > 0 {
+        return Err(invalid("The MAFFT result exceeds the size limit."));
+    }
+    Ok(())
+}
+
+fn end_process(child: &mut GroupChild) {
     let _ = child.kill();
     let _ = child.wait();
-    result
 }
 
 pub struct DotPlot {
@@ -319,6 +358,21 @@ pub struct DotPlot {
     pub word_length: usize,
     pub bins: usize,
     pub counts: Vec<u32>,
+}
+
+impl DotPlot {
+    pub fn query_at(&self, column: usize, row: usize) -> Option<ResidueRange> {
+        if column >= self.bins
+            || row >= self.bins
+            || self.counts.get(row * self.bins + column)? == &0
+        {
+            return None;
+        }
+        let starts = self.x_len - self.word_length + 1;
+        let first = (column * starts).div_ceil(self.bins);
+        let end = ((column + 1) * starts).div_ceil(self.bins) + self.word_length - 1;
+        ResidueRange::new(first, end)
+    }
 }
 
 pub fn dot_plot(
@@ -331,20 +385,20 @@ pub fn dot_plot(
     if x.len().saturating_mul(y.len()) > MAX_CELLS || x.is_empty() || y.is_empty() {
         return Err(invalid("Select shorter sequences for a dot plot."));
     }
-    let x = ungapped(x);
-    let y = ungapped(y);
     let word = 3.min(x.len()).min(y.len());
+    let (x, x_windows) = word_windows(x, word);
+    let (y, y_windows) = word_windows(y, word);
     let mut counts = vec![0u32; BINS * BINS];
     let starts_x = x.len() - word + 1;
     let starts_y = y.len() - word + 1;
     for (j, b) in y.windows(word).enumerate() {
         check_cancel(cancel)?;
         let row = j * BINS / starts_y;
-        if b.iter().any(|symbol| !STANDARD_RESIDUES.contains(symbol)) {
+        if !y_windows[j] || b.iter().any(|symbol| !STANDARD_RESIDUES.contains(symbol)) {
             continue;
         }
         for (i, a) in x.windows(word).enumerate() {
-            if a == b {
+            if x_windows[i] && a == b {
                 counts[row * BINS + i * BINS / starts_x] += 1;
             }
         }
@@ -356,6 +410,25 @@ pub fn dot_plot(
         bins: BINS,
         counts,
     })
+}
+
+fn word_windows(sequence: &ProteinSequence, word: usize) -> (Vec<u8>, Vec<bool>) {
+    let mut residues = Vec::with_capacity(sequence.len());
+    let mut windows = Vec::with_capacity(sequence.len());
+    for segment in peptide_segments(sequence.symbols()) {
+        let start = residues.len();
+        residues.extend(
+            segment
+                .iter()
+                .filter(|&&byte| !matches!(byte, b'-' | b'.'))
+                .map(u8::to_ascii_uppercase),
+        );
+        let count = residues.len() - start;
+        let valid = count.saturating_sub(word - 1);
+        windows.extend(std::iter::repeat_n(true, valid));
+        windows.extend(std::iter::repeat_n(false, count - valid));
+    }
+    (residues, windows)
 }
 
 pub fn transfer_annotations(
@@ -613,8 +686,58 @@ mod tests {
         let one = dot_plot(&sequence(b"AC"), &sequence(b"AC"), &AtomicBool::new(false)).unwrap();
         assert_eq!(one.word_length, 2);
         assert_eq!(one.counts.iter().sum::<u32>(), 1);
+        assert_eq!(one.query_at(0, 0), ResidueRange::new(0, 2));
+        assert_eq!(one.query_at(1, 0), None);
         let missing =
             dot_plot(&sequence(b"AX"), &sequence(b"AX"), &AtomicBool::new(false)).unwrap();
         assert_eq!(missing.counts.iter().sum::<u32>(), 0);
+    }
+
+    #[test]
+    fn mafft_capture_never_writes_bytes_over_the_limit() {
+        let mut output = Vec::new();
+        assert!(copy_bounded(&b"abcde"[..], &mut output, 4).is_err());
+        assert_eq!(output, b"abcd");
+    }
+
+    #[test]
+    fn dot_words_and_alignments_respect_peptide_boundaries() {
+        let split = sequence(b"AC*-DE");
+        let contiguous = sequence(b"ACDE");
+        let cancel = AtomicBool::new(false);
+        let result = dot_plot(&split, &contiguous, &cancel).unwrap();
+        assert_eq!(result.word_length, 3);
+        assert_eq!(result.counts.iter().sum::<u32>(), 0);
+        assert!(
+            compare(
+                ComparisonMethod::Global,
+                &[("split".into(), split), ("intact".into(), contiguous)],
+                &cancel
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires an installed MAFFT executable"]
+    fn mafft_preserves_ungapped_sequences_and_residue_coordinates() {
+        let inputs = [
+            ("a".into(), sequence(b"ACDEFGHIK")),
+            ("b".into(), sequence(b"ACDMEFGHIK")),
+            ("c".into(), sequence(b"ACD?FGHIK*")),
+        ];
+        let result = compare(ComparisonMethod::Multiple, &inputs, &AtomicBool::new(false)).unwrap();
+        assert!(result.engine.starts_with("MAFFT v7."));
+        for (row, (_, original)) in result.rows.iter().zip(inputs) {
+            assert_eq!(row.symbols.len(), result.consensus.len());
+            let residues = row
+                .symbols
+                .iter()
+                .copied()
+                .filter(|&symbol| symbol != b'-')
+                .collect::<Vec<_>>();
+            assert_eq!(residues, ungapped(&original));
+            assert_eq!(row.offsets.iter().flatten().count(), original.len());
+        }
     }
 }

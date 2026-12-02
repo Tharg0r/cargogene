@@ -42,6 +42,7 @@ pub(super) struct ReferenceView {
 pub(super) enum ReferenceEvent {
     Open(Arc<ProteinRecord>),
     InterPro(Arc<ProteinRecord>, Arc<FeatureOverlay>),
+    Compare(Arc<ProteinRecord>, Box<cargogene_protein::ProteinRecord>),
 }
 
 impl EventEmitter<ReferenceEvent> for ReferenceView {}
@@ -50,6 +51,7 @@ enum Request {
     Transcript,
     Genome(ResidueRange),
     Lookup(Database, String),
+    CompareTranslation(String),
     InterPro(String),
     Haplotypes(Arc<TranscriptContext>),
     Homologs(Arc<TranscriptContext>),
@@ -60,6 +62,7 @@ enum Output {
     Transcript(Arc<TranscriptContext>),
     Genome(ResidueRange, Vec<GenomicSegment>, Provenance),
     Translation(Box<ProteinRecord>),
+    Comparison(Arc<ProteinRecord>, Box<ProteinRecord>),
     InterPro(Arc<ProteinRecord>, FeatureOverlay),
     Haplotypes(Vec<ProteinHaplotype>, Provenance),
     Homologs(Vec<ProteinHomolog>, Provenance),
@@ -159,6 +162,10 @@ impl ReferenceView {
                 Request::Lookup(database, id) => {
                     Output::Translation(Box::new(client.lookup(database, &id, &cancel)?))
                 }
+                Request::CompareTranslation(id) => {
+                    let target = client.lookup(Database::Ensembl, &id, &cancel)?;
+                    Output::Comparison(record, Box::new(target))
+                }
                 Request::InterPro(id) => {
                     let features = client.interpro_features(&id, &record.sequence, &cancel)?;
                     Output::InterPro(record, features)
@@ -191,6 +198,14 @@ impl ReferenceView {
                     }
                     Ok(Output::Translation(record)) => {
                         cx.emit(ReferenceEvent::Open(Arc::from(record)))
+                    }
+                    Ok(Output::Comparison(parent, target)) => {
+                        match cargogene_protein_reference::as_protein(&target) {
+                            Ok(record) => {
+                                cx.emit(ReferenceEvent::Compare(parent, Box::new(record)))
+                            }
+                            Err(error) => this.status = Some(error.to_string()),
+                        }
                     }
                     Ok(Output::InterPro(record, overlay)) => {
                         this.status = Some(format!(
@@ -409,6 +424,9 @@ impl ReferenceView {
                     .when(open, |row| {
                         let sequence = String::from_utf8_lossy(&entry.sequence);
                         let copy = sequence.to_string();
+                        let label = entry.name.clone();
+                        let symbols = entry.sequence.clone();
+                        let source = source.clone();
                         row.child(
                             div()
                                 .id(("haplotype-sequence", index))
@@ -422,6 +440,35 @@ impl ReferenceView {
                             "Copy sequence",
                             cx.listener(move |_, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            }),
+                            cx,
+                        ))
+                        .child(ui::action_button(
+                            ("compare-haplotype", index),
+                            "Compare",
+                            cx.listener(move |this, _, _, cx| {
+                                let Some(parent) = this.record.clone() else {
+                                    return;
+                                };
+                                match cargogene_protein::ProteinSequence::new(symbols.clone()) {
+                                    Ok(sequence) => {
+                                        let mut variant = cargogene_protein::ProteinRecord::new(
+                                            label.clone(),
+                                            sequence,
+                                        );
+                                        variant.source = Some(cargogene_protein::SourceReference {
+                                            database: "Ensembl haplotype".into(),
+                                            accession: label.clone(),
+                                            release: source.release.clone(),
+                                            url: Some(source.url.clone()),
+                                        });
+                                        cx.emit(ReferenceEvent::Compare(parent, Box::new(variant)));
+                                    }
+                                    Err(error) => {
+                                        this.status = Some(error.to_string());
+                                        cx.notify();
+                                    }
+                                }
                             }),
                             cx,
                         ))
@@ -461,11 +508,20 @@ impl ReferenceView {
                     cx,
                 )
                 .when_some(entry.protein_id.clone(), |row, id| {
+                    let compare = id.clone();
                     row.child(ui::action_button(
                         ("open-homolog", index),
                         "Open protein",
                         cx.listener(move |this, _, _, cx| {
                             this.run(Request::Lookup(Database::Ensembl, id.clone()), cx);
+                        }),
+                        cx,
+                    ))
+                    .child(ui::action_button(
+                        ("compare-homolog", index),
+                        "Compare",
+                        cx.listener(move |this, _, _, cx| {
+                            this.run(Request::CompareTranslation(compare.clone()), cx);
                         }),
                         cx,
                     ))
@@ -678,6 +734,7 @@ impl ReferenceView {
                     .enumerate()
                     .map(|(index, translation)| {
                         let id = translation.protein_id.clone();
+                        let compare = id.clone();
                         let name = translation
                             .name
                             .as_deref()
@@ -708,6 +765,14 @@ impl ReferenceView {
                                 "Open isoform",
                                 cx.listener(move |this, _, _, cx| {
                                     this.run(Request::Lookup(Database::Ensembl, id.clone()), cx)
+                                }),
+                                cx,
+                            ))
+                            .child(ui::action_button(
+                                ("compare-isoform", index),
+                                "Compare",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.run(Request::CompareTranslation(compare.clone()), cx);
                                 }),
                                 cx,
                             ))

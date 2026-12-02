@@ -9,7 +9,7 @@ pub use mapping::ResidueMap;
 pub use pae::{Pae, PaeError};
 pub use surface::{Surface, SurfaceCancellation, SurfaceError, SurfaceFilter, SurfaceSample};
 
-use mmcif_model::{AltlocPolicy, ChainRef, EntityKind, Model, PolymerType};
+use mmcif_model::{AltlocPolicy, ChainRef, EntityKind, Model, Polymer, PolymerType};
 use std::{
     fs::File,
     io::{self, Read},
@@ -248,6 +248,19 @@ impl Structure {
             .map(|assembly| assembly.id().as_str())
     }
 
+    /// Return the peptide sequences declared for each chain of a deposited model.
+    pub fn deposited_peptides(&self, number: ModelNumber) -> Option<Vec<Vec<u8>>> {
+        let model = self.inner.model(mmcif_model::ModelNumber::new(number.0))?;
+        let sequences: Vec<_> = model
+            .chains()
+            .map(|chain| {
+                let polymer = self.inner.entity(chain.entity()?.as_str())?.polymer()?;
+                declared_peptide(polymer)
+            })
+            .collect::<Option<_>>()?;
+        (!sequences.is_empty()).then_some(sequences)
+    }
+
     pub fn scene(
         &self,
         number: ModelNumber,
@@ -311,39 +324,11 @@ impl Structure {
     ) -> Result<Chain, Error> {
         let entity = chain.entity().and_then(|id| self.inner.entity(id.as_str()));
         let polymer = entity.and_then(|entity| entity.polymer());
-        let peptide = polymer.is_some_and(|polymer| {
-            matches!(
-                polymer.kind(),
-                PolymerType::PeptideL | PolymerType::PeptideD
-            )
-        });
+        let peptide = polymer.is_some_and(is_peptide);
         let label = chain.label_asym().as_str();
         let author = chain.auth_asym().as_str();
         let declared = polymer
-            .filter(|_| peptide)
-            .and_then(|polymer| {
-                polymer
-                    .canonical_sequence()
-                    .map(|sequence| sequence.as_bytes().to_vec())
-                    .or_else(|| {
-                        let items = polymer.sequence();
-                        items
-                            .iter()
-                            .enumerate()
-                            .all(|(index, item)| item.seq().get() as usize == index + 1)
-                            .then(|| {
-                                items
-                                    .iter()
-                                    .map(|item| match item.comps() {
-                                        [component] => {
-                                            amino_acid(component.as_str()).unwrap_or(b'X')
-                                        }
-                                        _ => b'X',
-                                    })
-                                    .collect()
-                            })
-                    })
-            })
+            .and_then(declared_peptide)
             .or_else(|| self.metadata.pdb_sequence(author))
             .unwrap_or_default();
         let mut residues = Vec::with_capacity(chain.residue_count());
@@ -411,6 +396,43 @@ impl Structure {
             residues,
         })
     }
+}
+
+fn is_peptide(polymer: &Polymer) -> bool {
+    matches!(
+        polymer.kind(),
+        PolymerType::PeptideL | PolymerType::PeptideD
+    )
+}
+
+fn declared_peptide(polymer: &Polymer) -> Option<Vec<u8>> {
+    if !is_peptide(polymer) {
+        return None;
+    }
+    if let Some(sequence) = polymer
+        .canonical_sequence()
+        .filter(|sequence| !sequence.is_empty())
+    {
+        return Some(sequence.as_bytes().to_vec());
+    }
+    let positions = polymer.sequence();
+    if positions.is_empty()
+        || positions
+            .iter()
+            .enumerate()
+            .any(|(index, position)| position.seq().get() as usize != index + 1)
+    {
+        return None;
+    }
+    Some(
+        positions
+            .iter()
+            .map(|position| match position.comps() {
+                [component] => amino_acid(component.as_str()).unwrap_or(b'X'),
+                _ => b'X',
+            })
+            .collect(),
+    )
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {

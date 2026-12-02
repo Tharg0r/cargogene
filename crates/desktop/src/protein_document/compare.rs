@@ -91,6 +91,22 @@ impl CompareView {
         cx.notify();
     }
 
+    pub fn select_related(&mut self, related: ProteinRecord, cx: &mut Context<Self>) {
+        let index = if let Some(index) = self.imported.iter().position(|record| record == &related)
+        {
+            index
+        } else {
+            let index = self.imported.len();
+            self.imported.push(related);
+            index
+        };
+        self.stop();
+        self.result = None;
+        self.selected = vec![self.records.len() + index];
+        self.show_candidates = true;
+        cx.notify();
+    }
+
     fn candidates(&self) -> impl Iterator<Item = &ProteinRecord> + Clone {
         self.records.iter().chain(&self.imported)
     }
@@ -266,8 +282,8 @@ impl CompareView {
             |name, value: Option<f64>| value.map(|value| format!("{name} {:.1}%", value * 100.0));
         let metadata = [
             Some(comparison.engine.clone()),
-            metric("Identity", comparison.identity),
-            metric("Similarity", comparison.similarity),
+            metric("Paired identity", comparison.identity),
+            metric("Paired similarity", comparison.similarity),
             comparison.score.map(|score| format!("Score {score}")),
         ]
         .into_iter()
@@ -368,33 +384,7 @@ impl CompareView {
                             cx,
                         )),
                 )
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Sequence logo at focus"),
-                )
-                .child(
-                    div().flex().flex_col().gap(px(2.)).children(
-                        column_logo(comparison, column)
-                            .into_iter()
-                            .map(|(symbol, bits)| {
-                                div()
-                                    .flex()
-                                    .gap(px(8.))
-                                    .items_center()
-                                    .child(div().w(px(18.)).child(char::from(symbol).to_string()))
-                                    .child(
-                                        div().w(px(120.)).child(
-                                            div()
-                                                .h(px(7.))
-                                                .w(relative((bits / 20.0_f64.log2()) as f32))
-                                                .bg(cx.theme().primary),
-                                        ),
-                                    )
-                                    .child(format!("{bits:.2} bits"))
-                            }),
-                    ),
-                )
+                .child(sequence_logo(comparison, start..end, column, cx))
             })
     }
 }
@@ -580,6 +570,112 @@ fn alignment_row(name: String, sequence: &str, focus: usize, cx: &App) -> Div {
         )
 }
 
+fn sequence_logo(
+    comparison: &Comparison,
+    columns: std::ops::Range<usize>,
+    selected: usize,
+    cx: &Context<CompareView>,
+) -> Div {
+    let accent = cx.theme().primary;
+    let muted = cx.theme().muted_foreground;
+    let end = columns.end;
+    let start = columns.start;
+    let bits = column_logo(comparison, selected)
+        .iter()
+        .map(|(_, bits)| bits)
+        .sum::<f64>();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Sequence logo"),
+                )
+                .child(
+                    div()
+                        .text_color(muted)
+                        .child(format!("Column {} · {bits:.2} bits", selected + 1)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .child(
+                    div()
+                        .h(px(56.))
+                        .w(px(60.))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .text_color(muted)
+                        .child("4.32 bits")
+                        .child("0"),
+                )
+                .child(
+                    div()
+                        .id("sequence-logo-scroller")
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .flex_1()
+                        .child(
+                            div()
+                                .flex()
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                                .children(columns.map(|column| {
+                                    let glyphs = column_logo(comparison, column);
+                                    div()
+                                        .id(("logo-column", column))
+                                        .h(px(56.))
+                                        .w(px(20.))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_end()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .when(column == selected, |column| {
+                                            column.bg(accent.opacity(0.10))
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.active_column = column;
+                                            cx.notify();
+                                        }))
+                                        .children(glyphs.into_iter().rev().map(|(symbol, bits)| {
+                                            let height = (56.0 * bits / 20.0_f64.log2()) as f32;
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .h(px(height))
+                                                .w_full()
+                                                .overflow_hidden()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_size(px((height * 0.72).clamp(2.0, 27.0)))
+                                                .line_height(px(height))
+                                                .text_color(accent)
+                                                .child(char::from(symbol).to_string())
+                                        }))
+                                })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .text_color(muted)
+                .child(format!("Alignment columns {}–{end}", start + 1)),
+        )
+}
+
 fn dot_plot_view(plot: Arc<DotPlot>, cx: &Context<CompareView>) -> Div {
     let accent = cx.theme().primary;
     let background = cx.theme().secondary;
@@ -587,13 +683,13 @@ fn dot_plot_view(plot: Arc<DotPlot>, cx: &Context<CompareView>) -> Div {
         "{} × {} aa · Exact {}-residue matches",
         plot.x_len, plot.y_len, plot.word_length
     );
-    let starts = plot.x_len - plot.word_length + 1;
     let bins = plot.bins;
-    let word = plot.word_length;
+    let hit_plot = plot.clone();
     let pick = cx.entity().downgrade();
     div().flex().flex_col().gap(px(8.)).child(dimensions).child(
         canvas(
             move |bounds, window, _| {
+                let plot = hit_plot;
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, app| {
                     if !phase.bubble()
                         || event.button != MouseButton::Left
@@ -601,12 +697,10 @@ fn dot_plot_view(plot: Arc<DotPlot>, cx: &Context<CompareView>) -> Div {
                     {
                         return;
                     }
-                    let relative = (event.position.x - bounds.left()) / bounds.size.width;
-                    let column = ((relative * bins as f32) as usize).min(bins - 1);
-                    let first = (column * starts).div_ceil(bins).min(starts - 1);
-                    let end = ((column + 1) * starts).div_ceil(bins);
-                    if first < end
-                        && let Some(range) = ResidueRange::new(first, end + word - 1)
+                    let x = (event.position.x - bounds.left()) / bounds.size.width;
+                    let y = (event.position.y - bounds.top()) / bounds.size.height;
+                    if let Some(range) =
+                        plot.query_at((x * bins as f32) as usize, (y * bins as f32) as usize)
                     {
                         let _ = pick.update(app, |_, cx| cx.emit(ComparePick(range)));
                     }

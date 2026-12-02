@@ -8,7 +8,7 @@ use crate::{
 use cargogene_import::{Document, Format, Limits, import, import_cram};
 use cargogene_protein::ProteinRecord;
 use cargogene_protein_reference::{ProteinRecord as ReferenceRecord, as_protein};
-use cargogene_protein_workbench::{LoadMode, read_proteins};
+use cargogene_protein_workbench::{LoadMode, read_proteins, read_working_protein};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::{
@@ -37,7 +37,13 @@ pub struct Workbench {
 struct OpenDocument {
     title: String,
     source: Option<Arc<Document>>,
+    path: Option<PathBuf>,
     view: DocumentView,
+}
+
+enum Opened {
+    Imported(Box<Document>, std::io::Result<Vec<ProteinRecord>>),
+    Working(Box<ProteinRecord>),
 }
 
 enum DocumentView {
@@ -91,6 +97,7 @@ impl Workbench {
         self.documents.push(OpenDocument {
             title,
             source: None,
+            path: path.clone(),
             view: DocumentView::PendingStructure(path),
         });
         cx.notify();
@@ -194,17 +201,26 @@ impl Workbench {
             return;
         }
         let name = filename(&path);
+        let opened_path = path.clone();
         self.status = Some(format!("Opening {name}…"));
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let job = cx.background_executor().spawn(async move {
+            if reference.is_none()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cgprotein"))
+            {
+                return read_working_protein(&path, &cancel)
+                    .map(|record| Opened::Working(Box::new(record)));
+            }
             let limits = Limits::default();
             let source = match reference {
                 Some(reference) => import_cram(&path, &reference, limits, &cancel),
                 None => import(&path, limits, &cancel),
             }?;
             let proteins = read_proteins(&source, LoadMode::Declared, &cancel);
-            Ok::<_, std::io::Error>((source, proteins))
+            Ok(Opened::Imported(Box::new(source), proteins))
         });
         cx.spawn(async move |view, cx| {
             let result = job.await;
@@ -216,7 +232,19 @@ impl Workbench {
                 this.status = None;
                 if !canceled {
                     match result {
-                        Ok((source, proteins)) => {
+                        Ok(Opened::Working(record)) => {
+                            this.selected = Some(this.documents.len());
+                            this.documents.push(OpenDocument {
+                                title: name,
+                                source: None,
+                                path: Some(opened_path),
+                                view: DocumentView::PendingProtein(
+                                    vec![*record],
+                                    ProteinOrigin::File,
+                                ),
+                            });
+                        }
+                        Ok(Opened::Imported(source, proteins)) => {
                             let existing = this.documents.iter().position(|item| {
                                 item.source.as_ref().is_some_and(|open| {
                                     open.path == source.path
@@ -242,13 +270,26 @@ impl Workbench {
                                     DocumentView::File
                                 }
                             };
-                            let index = this.documents.len();
-                            this.documents.push(OpenDocument {
+                            let open = OpenDocument {
                                 title: filename(&source.path),
-                                source: Some(Arc::new(source)),
+                                path: Some(source.path.clone()),
+                                source: Some(Arc::from(source)),
                                 view,
-                            });
-                            this.selected = Some(index);
+                            };
+                            let replaced = if matches!(open.view, DocumentView::File) {
+                                this.documents.iter().position(|old| {
+                                    matches!(old.view, DocumentView::File) && old.path == open.path
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(index) = replaced {
+                                this.documents[index] = open;
+                                this.selected = Some(index);
+                            } else {
+                                this.selected = Some(this.documents.len());
+                                this.documents.push(open);
+                            }
                         }
                         Err(e) => this.status = Some(format!("{name} — {e}")),
                     }
@@ -318,6 +359,7 @@ impl Workbench {
         self.documents.push(OpenDocument {
             title,
             source: None,
+            path: None,
             view: DocumentView::PendingProtein(records, origin),
         });
         cx.notify();
@@ -342,7 +384,7 @@ impl Workbench {
             cx.subscribe(&entity, |this, _, event: &ProteinExtracted, cx| {
                 this.open_records(
                     event.0.name.clone(),
-                    vec![event.0.clone()],
+                    vec![event.0.as_ref().clone()],
                     ProteinOrigin::File,
                     cx,
                 );
@@ -483,8 +525,8 @@ impl Render for Workbench {
         self.prepare_document(window, cx);
         let selected = self.selected.map(|index| &self.documents[index]);
         let path = selected
-            .and_then(|doc| doc.source.as_ref())
-            .map(|source| source.path.display().to_string().into());
+            .and_then(|doc| doc.path.as_ref())
+            .map(|path| path.display().to_string().into());
 
         ui::surface(cx)
             .size_full()

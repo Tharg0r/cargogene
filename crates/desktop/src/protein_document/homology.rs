@@ -201,7 +201,8 @@ impl HomologyView {
                     hit.subject_id, query
                 );
                 let metrics = format!(
-                    "{} alignment columns · {} mismatches · {} gap openings · {:.1} bits · Row {}",
+                    "Query ID {} · {} alignment columns · {} mismatches · {} gap openings · {:.1} bits · Row {}",
+                    hit.query_id,
                     hit.alignment_length,
                     hit.mismatches,
                     hit.gap_openings,
@@ -319,9 +320,15 @@ impl HomologyView {
 impl Render for HomologyView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("homology-view")
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
             .gap(px(4.0))
+            .py(px(8.0))
             .when(self.query.is_some(), |pane| {
                 pane.child(
                     div()

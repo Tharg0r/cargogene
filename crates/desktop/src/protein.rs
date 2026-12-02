@@ -36,7 +36,7 @@ pub(crate) enum ProteinPane {
 pub(crate) enum ProteinViewerEvent {
     SelectionChanged,
     RecordChanged,
-    Extracted(ProteinRecord),
+    Extracted(Box<ProteinRecord>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -386,7 +386,7 @@ impl ProteinViewer {
             return;
         };
         if let Some(fragment) = record.extract(range) {
-            cx.emit(ProteinViewerEvent::Extracted(fragment));
+            cx.emit(ProteinViewerEvent::Extracted(Box::new(fragment)));
         }
     }
 
