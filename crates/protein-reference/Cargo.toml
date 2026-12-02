@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+cargogene-import = { path = "../import" }
 cargogene-protein = { path = "../protein" }
 futures-util = "0.3"
 http-body-util = "0.1"

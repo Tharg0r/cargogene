@@ -12,7 +12,10 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{runtime::Runtime, time};
@@ -43,7 +46,7 @@ type HttpClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
 pub(crate) struct Transport {
     cache: PathBuf,
-    http: HttpClient,
+    http: OnceLock<Result<HttpClient, String>>,
     runtime: Runtime,
 }
 
@@ -59,18 +62,26 @@ impl Transport {
             .thread_name("protein-reference")
             .enable_all()
             .build()?;
-        let https = HttpsConnectorBuilder::new()
-            .with_provider_and_native_roots(rustls::crypto::ring::default_provider())
-            .map_err(|error| Error::Network(error.to_string()))?
-            .https_only()
-            .enable_http1()
-            .build();
-        let http = Client::builder(TokioExecutor::new()).build(https);
         Ok(Self {
             cache,
-            http,
+            http: OnceLock::new(),
             runtime,
         })
+    }
+
+    fn client(&self) -> Result<&HttpClient, Error> {
+        self.http
+            .get_or_init(|| {
+                let https = HttpsConnectorBuilder::new()
+                    .with_provider_and_native_roots(rustls::crypto::ring::default_provider())
+                    .map_err(|error| error.to_string())?
+                    .https_only()
+                    .enable_http1()
+                    .build();
+                Ok(Client::builder(TokioExecutor::new()).build(https))
+            })
+            .as_ref()
+            .map_err(|message| Error::Network(message.clone()))
     }
 
     pub(crate) fn get(
@@ -166,6 +177,7 @@ impl Transport {
         limit: usize,
         refresh: bool,
     ) -> Result<Response, Error> {
+        let client = self.client()?;
         for redirects in 0..=MAX_REDIRECTS {
             let mut request = Request::get(url.as_str())
                 .header(
@@ -180,7 +192,7 @@ impl Transport {
                 request = request.header(header::CACHE_CONTROL, "no-cache");
             }
             let request = request.body(Empty::new()).map_err(|_| Error::Address)?;
-            let response = self.http.request(request).await.map_err(network_error)?;
+            let response = client.request(request).await.map_err(network_error)?;
             let status = response.status();
             if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) && redirects < MAX_REDIRECTS {
                 let location = response

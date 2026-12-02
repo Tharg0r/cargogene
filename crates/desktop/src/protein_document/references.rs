@@ -1,8 +1,8 @@
 use crate::{protein_lookup::reference_client, ui};
 use cargogene_protein::ResidueRange;
 use cargogene_protein_reference::{
-    CrossReference, Database, FeatureOverlay, GenomicSegment, ProteinHaplotype, ProteinHomolog,
-    ProteinRecord, Provenance, TranscriptContext,
+    CrossReference, Database, EnsemblGeneTree, FeatureOverlay, GenomicSegment, ProteinHaplotype,
+    ProteinHomolog, ProteinRecord, Provenance, TranscriptContext,
 };
 use gpui::{
     component::{
@@ -17,6 +17,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+mod tree;
+use tree::GeneTreeView;
+
 const PAGE_SIZE: usize = 20;
 
 pub(super) struct ReferenceView {
@@ -26,9 +29,10 @@ pub(super) struct ReferenceView {
     mapped_selection: Option<(ResidueRange, Vec<GenomicSegment>, Provenance)>,
     haplotypes: Option<(Vec<ProteinHaplotype>, Provenance)>,
     homologs: Option<(Vec<ProteinHomolog>, Provenance)>,
+    gene_tree: Option<GeneTreeView>,
     selected_haplotype: Option<usize>,
     selected_cross_reference: Option<usize>,
-    pages: [usize; 3],
+    pages: [usize; 4],
     cross_filter: Entity<InputState>,
     _filter_subscription: Subscription,
     cancel: Option<Arc<AtomicBool>>,
@@ -37,27 +41,29 @@ pub(super) struct ReferenceView {
 
 pub(super) enum ReferenceEvent {
     Open(Arc<ProteinRecord>),
-    InterPro(Arc<FeatureOverlay>),
+    InterPro(Arc<ProteinRecord>, Arc<FeatureOverlay>),
 }
 
 impl EventEmitter<ReferenceEvent> for ReferenceView {}
 
 enum Request {
-    Transcript(String),
+    Transcript,
     Genome(ResidueRange),
     Lookup(Database, String),
     InterPro(String),
     Haplotypes(Arc<TranscriptContext>),
     Homologs(Arc<TranscriptContext>),
+    GeneTree(Arc<TranscriptContext>),
 }
 
 enum Output {
     Transcript(Arc<TranscriptContext>),
     Genome(ResidueRange, Vec<GenomicSegment>, Provenance),
     Translation(Box<ProteinRecord>),
-    InterPro(FeatureOverlay),
+    InterPro(Arc<ProteinRecord>, FeatureOverlay),
     Haplotypes(Vec<ProteinHaplotype>, Provenance),
     Homologs(Vec<ProteinHomolog>, Provenance),
+    GeneTree(EnsemblGeneTree),
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +71,7 @@ enum Results {
     CrossReferences,
     Haplotypes,
     Homologs,
+    GeneTree,
 }
 
 impl ReferenceView {
@@ -91,9 +98,10 @@ impl ReferenceView {
             mapped_selection: None,
             haplotypes: None,
             homologs: None,
+            gene_tree: None,
             selected_haplotype: None,
             selected_cross_reference: None,
-            pages: [0; 3],
+            pages: [0; 4],
             cross_filter,
             _filter_subscription: filter_subscription,
             cancel: None,
@@ -118,9 +126,10 @@ impl ReferenceView {
             self.mapped_selection = None;
             self.haplotypes = None;
             self.homologs = None;
+            self.gene_tree = None;
             self.selected_haplotype = None;
             self.selected_cross_reference = None;
-            self.pages = [0; 3];
+            self.pages = [0; 4];
             self.record = record;
         }
         self.selection = selected;
@@ -139,9 +148,9 @@ impl ReferenceView {
         let task = cx.background_executor().spawn(async move {
             let client = reference_client()?;
             Ok::<_, cargogene_protein_reference::Error>(match request {
-                Request::Transcript(id) => {
-                    Output::Transcript(Arc::new(client.ensembl_transcript(&id, &cancel)?))
-                }
+                Request::Transcript => Output::Transcript(Arc::new(
+                    client.ensembl_transcript_for_record(&record, &cancel)?,
+                )),
                 Request::Genome(range) => {
                     let (segments, provenance) =
                         client.ensembl_genomic_mapping(&record, range.offsets(), &cancel)?;
@@ -151,7 +160,8 @@ impl ReferenceView {
                     Output::Translation(Box::new(client.lookup(database, &id, &cancel)?))
                 }
                 Request::InterPro(id) => {
-                    Output::InterPro(client.interpro_features(&id, &record.sequence, &cancel)?)
+                    let features = client.interpro_features(&id, &record.sequence, &cancel)?;
+                    Output::InterPro(record, features)
                 }
                 Request::Haplotypes(context) => {
                     let (entries, source) = client.ensembl_haplotypes(&context, &cancel)?;
@@ -160,6 +170,9 @@ impl ReferenceView {
                 Request::Homologs(context) => {
                     let (entries, source) = client.ensembl_homologs(&context, &cancel)?;
                     Output::Homologs(entries, source)
+                }
+                Request::GeneTree(context) => {
+                    Output::GeneTree(client.ensembl_gene_tree(&context, &cancel)?)
                 }
             })
         });
@@ -179,7 +192,7 @@ impl ReferenceView {
                     Ok(Output::Translation(record)) => {
                         cx.emit(ReferenceEvent::Open(Arc::from(record)))
                     }
-                    Ok(Output::InterPro(overlay)) => {
+                    Ok(Output::InterPro(record, overlay)) => {
                         this.status = Some(format!(
                             "Retrieved {} InterPro features.",
                             overlay.features.len()
@@ -187,7 +200,7 @@ impl ReferenceView {
                         if !overlay.warnings.is_empty() {
                             this.status = Some(overlay.warnings.join(" "));
                         }
-                        cx.emit(ReferenceEvent::InterPro(Arc::new(overlay)));
+                        cx.emit(ReferenceEvent::InterPro(record, Arc::new(overlay)));
                     }
                     Ok(Output::Haplotypes(entries, source)) => {
                         this.haplotypes = Some((entries, source));
@@ -197,6 +210,11 @@ impl ReferenceView {
                     Ok(Output::Homologs(entries, source)) => {
                         this.homologs = Some((entries, source));
                         this.pages[Results::Homologs as usize] = 0;
+                    }
+                    Ok(Output::GeneTree(tree)) => {
+                        let tree = GeneTreeView::new(tree);
+                        this.pages[Results::GeneTree as usize] = tree.subject_page();
+                        this.gene_tree = Some(tree);
                     }
                     Err(error) => this.status = Some(error.to_string()),
                 }
@@ -215,7 +233,6 @@ impl ReferenceView {
     }
 
     fn actions(&self, record: &ProteinRecord, cx: &Context<Self>) -> Div {
-        let transcript = record.transcript_id.as_ref().map(|id| id.to_owned());
         let cross_reference = record.references.iter().find(|reference| {
             matches!(
                 reference.database.to_ascii_lowercase().as_str(),
@@ -231,13 +248,11 @@ impl ReferenceView {
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .when_some(transcript, |actions, id| {
+            .when(record.transcript_id.is_some(), |actions| {
                 actions.child(ui::action_button(
                     "load-transcript",
                     "Load transcript and isoforms",
-                    cx.listener(move |this, _, _, cx| {
-                        this.run(Request::Transcript(id.clone()), cx)
-                    }),
+                    cx.listener(move |this, _, _, cx| this.run(Request::Transcript, cx)),
                     cx,
                 ))
             })
@@ -266,6 +281,7 @@ impl ReferenceView {
     fn transcript_actions(&self, context: &Arc<TranscriptContext>, cx: &Context<Self>) -> Div {
         let for_haplotypes = context.clone();
         let for_homologs = context.clone();
+        let for_tree = context.clone();
         div()
             .flex()
             .flex_wrap()
@@ -283,14 +299,23 @@ impl ReferenceView {
             .when(
                 context.species.is_some() && context.gene_id.is_some(),
                 |actions| {
-                    actions.child(ui::action_button(
-                        "load-homologs",
-                        "Load orthologs and paralogs",
-                        cx.listener(move |this, _, _, cx| {
-                            this.run(Request::Homologs(for_homologs.clone()), cx)
-                        }),
-                        cx,
-                    ))
+                    actions
+                        .child(ui::action_button(
+                            "load-homologs",
+                            "Load orthologs and paralogs",
+                            cx.listener(move |this, _, _, cx| {
+                                this.run(Request::Homologs(for_homologs.clone()), cx)
+                            }),
+                            cx,
+                        ))
+                        .child(ui::action_button(
+                            "load-gene-tree",
+                            "Load gene tree",
+                            cx.listener(move |this, _, _, cx| {
+                                this.run(Request::GeneTree(for_tree.clone()), cx)
+                            }),
+                            cx,
+                        ))
                 },
             )
     }
@@ -756,6 +781,9 @@ impl Render for ReferenceView {
                 })
                 .when_some(self.homologs.as_ref(), |pane, (entries, source)| {
                     pane.child(self.homologs(entries, source, cx))
+                })
+                .when_some(self.gene_tree.as_ref(), |pane, tree| {
+                    pane.child(tree.render(self, cx))
                 })
                 .when_some(
                     self.mapped_selection

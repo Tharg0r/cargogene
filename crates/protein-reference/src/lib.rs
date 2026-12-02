@@ -3,11 +3,13 @@
 mod domain;
 mod ensembl;
 mod ensembl_cohort;
+mod ensembl_tree;
 mod interpro;
 mod transport;
 mod uniprot;
 
 pub use domain::{annotation_features, as_protein, interpro_overlay_features};
+pub use ensembl_tree::{EnsemblGeneTree, GeneTreeNode};
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -137,6 +139,7 @@ pub struct TranscriptContext {
     pub translations: Vec<Translation>,
     pub provenance: Vec<Provenance>,
     pub warnings: Vec<String>,
+    verified_linked_peptide: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
