@@ -70,6 +70,10 @@ impl ResidueRange {
         self.end - self.start.0
     }
 
+    pub fn is_empty(self) -> bool {
+        false
+    }
+
     pub fn contains(self, residue: ResidueIndex) -> bool {
         self.offsets().contains(&residue.0)
     }
@@ -329,7 +333,53 @@ pub enum FeatureKind {
     Other(String),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FeatureGroup {
+    Domains,
+    Sites,
+    Processing,
+    Regions,
+    Variants,
+    Exons,
+}
+
+impl FeatureGroup {
+    pub const ALL: [Self; 6] = [
+        Self::Domains,
+        Self::Sites,
+        Self::Processing,
+        Self::Regions,
+        Self::Variants,
+        Self::Exons,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Domains => "Domains",
+            Self::Sites => "Sites",
+            Self::Processing => "Processing",
+            Self::Regions => "Regions",
+            Self::Variants => "Variants",
+            Self::Exons => "Exons",
+        }
+    }
+}
+
 impl FeatureKind {
+    pub fn group(&self) -> FeatureGroup {
+        match self {
+            Self::Domain | Self::Family | Self::Repeat => FeatureGroup::Domains,
+            Self::Chain | Self::Cleavage => FeatureGroup::Processing,
+            Self::Transmembrane
+            | Self::Disorder
+            | Self::LowComplexity
+            | Self::SecondaryStructure => FeatureGroup::Regions,
+            Self::Variant => FeatureGroup::Variants,
+            Self::Exon => FeatureGroup::Exons,
+            _ => FeatureGroup::Sites,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Self::Domain => "Domain",

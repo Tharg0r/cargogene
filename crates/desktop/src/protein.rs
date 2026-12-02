@@ -10,8 +10,8 @@ use cargogene_protein::{
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription,
-    UniformListScrollHandle, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
+    Subscription, UniformListScrollHandle, Window,
     component::{
         ActiveTheme, Selectable, Sizable,
         button::{Button, ButtonVariants},
@@ -104,7 +104,7 @@ impl ProteinViewer {
         cx: &mut Context<Self>,
     ) -> Self {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find residues"));
-        let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("Residue number"));
+        let go_to = cx.new(|cx| InputState::new(window, cx).placeholder("Residue #"));
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Filter by name, type, source, or evidence")
         });
@@ -567,40 +567,32 @@ impl ProteinViewer {
     }
 
     fn render_records(&self, cx: &Context<Self>) -> impl IntoElement {
-        let Some(record) = self.active_record() else {
+        let count = self.records.len();
+        if count <= 1 {
             return div();
-        };
-        let name = record.name.clone();
-        let title = format!("{name}  ·  {} aa", record.sequence.len());
+        }
+        let title = format!("Record {} of {count}  ▾", self.record + 1);
         div()
             .flex()
             .flex_col()
+            .items_start()
             .min_w_0()
-            .when(self.records.len() <= 1, |this| {
-                this.child(
-                    div()
-                        .truncate()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title.clone()),
-                )
-            })
-            .when(self.records.len() > 1, |this| {
-                this.child(self.button(
-                    "protein-records",
-                    format!("{title}  ▾"),
-                    cx.listener(|this, _, _, cx| {
-                        this.show_record_list = !this.show_record_list;
-                        cx.notify();
-                    }),
-                ))
-            })
+            .child(self.button(
+                "protein-records",
+                title,
+                cx.listener(|this, _, _, cx| {
+                    this.show_record_list = !this.show_record_list;
+                    cx.notify();
+                }),
+            ))
             .when(self.show_record_list, |this| {
                 let entity = cx.entity().downgrade();
                 this.child(
                     div()
                         .flex()
                         .flex_col()
-                        .h(px(140.))
+                        .w_full()
+                        .h(px((count.min(5) * 28) as f32))
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(
@@ -616,17 +608,27 @@ impl ProteinViewer {
                                         .map(|index| {
                                             let record = &viewer.records[index];
                                             let entity = entity.downgrade();
+                                            let title =
+                                                if let Some(description) = &record.description {
+                                                    format!(
+                                                        "{} · {description} · {} aa",
+                                                        record.name,
+                                                        record.sequence.len()
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{} · {} aa",
+                                                        record.name,
+                                                        record.sequence.len()
+                                                    )
+                                                };
                                             Button::new(("protein-record", index))
                                                 .ghost()
                                                 .selected(index == viewer.record)
+                                                .accessibility_label(title.clone())
                                                 .w_full()
                                                 .h(px(28.))
-                                                .child(
-                                                    div()
-                                                        .w_full()
-                                                        .truncate()
-                                                        .child(record.name.clone()),
-                                                )
+                                                .child(div().w_full().truncate().child(title))
                                                 .on_click(move |_, _, cx| {
                                                     let _ = entity.update(cx, |this, cx| {
                                                         this.choose_record(index, cx)
@@ -754,6 +756,14 @@ impl Render for ProteinViewer {
             .id("protein-viewer")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::handle_key))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
+            )
             .flex()
             .flex_col()
             .flex_1()

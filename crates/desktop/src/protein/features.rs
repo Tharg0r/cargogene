@@ -1,6 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
-use cargogene_protein::{FeatureKind, FeatureLocation, ProteinFeature, ResidueIndex, ResidueRange};
+use cargogene_protein::{
+    FeatureGroup as Lane, FeatureLocation, ProteinFeature, ResidueIndex, ResidueRange,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, Context, Div, Hsla, InteractiveElement, MouseButton, ParentElement, Styled,
@@ -44,61 +46,15 @@ impl Tracks {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Lane {
-    Domains,
-    Sites,
-    Processing,
-    Regions,
-    Variants,
-    Exons,
-}
-
-impl Lane {
-    const ALL: [Self; LANES] = [
-        Self::Domains,
-        Self::Sites,
-        Self::Processing,
-        Self::Regions,
-        Self::Variants,
-        Self::Exons,
-    ];
-
-    fn from_feature(kind: &FeatureKind) -> Self {
-        match kind {
-            FeatureKind::Domain | FeatureKind::Family | FeatureKind::Repeat => Self::Domains,
-            FeatureKind::Chain | FeatureKind::Cleavage => Self::Processing,
-            FeatureKind::Transmembrane
-            | FeatureKind::Disorder
-            | FeatureKind::LowComplexity
-            | FeatureKind::SecondaryStructure => Self::Regions,
-            FeatureKind::Variant => Self::Variants,
-            FeatureKind::Exon => Self::Exons,
-            _ => Self::Sites,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Domains => "Domains",
-            Self::Sites => "Sites",
-            Self::Processing => "Processing",
-            Self::Regions => "Regions",
-            Self::Variants => "Variants",
-            Self::Exons => "Exons",
-        }
-    }
-
-    fn color(self, cx: &App) -> Hsla {
-        let theme = cx.theme();
-        match self {
-            Self::Domains => theme.chart_1,
-            Self::Sites => theme.chart_2,
-            Self::Processing => theme.chart_3,
-            Self::Regions => theme.chart_4,
-            Self::Variants => theme.chart_5,
-            Self::Exons => theme.muted_foreground,
-        }
+fn lane_color(lane: Lane, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match lane {
+        Lane::Domains => theme.chart_1,
+        Lane::Sites => theme.chart_2,
+        Lane::Processing => theme.chart_3,
+        Lane::Regions => theme.chart_4,
+        Lane::Variants => theme.chart_5,
+        Lane::Exons => theme.muted_foreground,
     }
 }
 
@@ -185,120 +141,158 @@ impl LaneData {
         selected: Option<usize>,
         cx: &Context<ProteinViewer>,
     ) -> Div {
-        let color = lane.color(cx);
+        let color = lane_color(lane, cx);
         let selected_color = cx.theme().primary;
         let rule = cx.theme().border;
         let frame = Rc::new(Cell::new(Bounds::default()));
         let target = frame.clone();
         let data = Rc::new(self);
         let use_data = data.clone();
-        div()
-            .flex()
-            .items_center()
-            .h(px(20.))
-            .child(
-                div()
-                    .w(LANE_LABEL)
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(lane.label()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            let bounds = target.get();
-                            if bounds.size.width <= px(0.) {
-                                return;
-                            }
-                            let fraction = ((event.position.x - bounds.origin.x)
-                                / bounds.size.width)
-                                .clamp(0.0, 1.0);
-                            let position = (fraction as f64 * length as f64).floor() as usize;
-                            let residue = ResidueIndex::new(position.min(length.saturating_sub(1)));
-                            let hit = data
-                                .marks
-                                .iter()
-                                .rev()
-                                .find(|mark| mark.range.contains(residue))
-                                .map(|mark| mark.index);
-                            if let Some(index) = hit {
-                                this.show_feature(index, cx);
-                            } else {
-                                this.select(ResidueRange::single(residue), cx);
-                            }
-                        }),
-                    )
-                    .child(
-                        canvas(
-                            move |bounds, _, _| frame.set(bounds),
-                            move |bounds, _, window, _| {
-                                let middle = bounds.origin.y + bounds.size.height / 2.;
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(bounds.origin.x, middle),
-                                        size(bounds.size.width, px(1.)),
-                                    ),
-                                    rule,
-                                ));
-                                if let Some(density) = use_data.density {
-                                    let largest = density.iter().copied().max().unwrap_or(1).max(1);
-                                    let width = bounds.size.width / LANE_BUCKETS as f32;
-                                    for (index, count) in density
-                                        .into_iter()
-                                        .enumerate()
-                                        .filter(|(_, count)| *count != 0)
-                                    {
-                                        let height = px(3. + 10. * count as f32 / largest as f32);
-                                        let x = bounds.origin.x + width * index as f32;
-                                        window.paint_quad(fill(
-                                            Bounds::new(
-                                                point(x, middle - height / 2.),
-                                                size(width, height),
-                                            ),
-                                            color,
-                                        ));
-                                    }
-                                } else {
-                                    for mark in &use_data.marks {
-                                        let start =
-                                            mark.range.start().offset() as f32 / length as f32;
-                                        let span = mark.range.len() as f32 / length as f32;
-                                        let (minimum, height) = match mark.shape {
-                                            MarkShape::Span => (px(3.), px(8.)),
-                                            MarkShape::Site => (px(3.), px(13.)),
-                                            MarkShape::Connector => (px(1.), px(1.)),
-                                        };
-                                        let x = bounds.origin.x + bounds.size.width * start;
-                                        let width = (bounds.size.width * span)
-                                            .max(minimum)
-                                            .min(bounds.right() - x);
-                                        let paint = if selected == Some(mark.index) {
-                                            selected_color
-                                        } else {
-                                            color
-                                        };
-                                        window.paint_quad(fill(
-                                            Bounds::new(
-                                                point(x, middle - height / 2.),
-                                                size(width, height),
-                                            ),
-                                            paint,
-                                        ));
-                                    }
+        axis_row(
+            lane.label(),
+            String::new(),
+            px(20.),
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        let bounds = target.get();
+                        if bounds.size.width <= px(0.) {
+                            return;
+                        }
+                        let fraction = ((event.position.x - bounds.origin.x) / bounds.size.width)
+                            .clamp(0.0, 1.0);
+                        let position = (fraction as f64 * length as f64).floor() as usize;
+                        let residue = ResidueIndex::new(position.min(length.saturating_sub(1)));
+                        let hit = data
+                            .marks
+                            .iter()
+                            .rev()
+                            .find(|mark| {
+                                let segment = mark.horizontal_bounds(bounds, length);
+                                event.position.x >= segment.start && event.position.x <= segment.end
+                            })
+                            .map(|mark| mark.index);
+                        if let Some(index) = hit {
+                            this.show_feature(index, cx);
+                        } else {
+                            this.select(ResidueRange::single(residue), cx);
+                        }
+                    }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| frame.set(bounds),
+                        move |bounds, _, window, _| {
+                            let middle = bounds.origin.y + bounds.size.height / 2.;
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x, middle),
+                                    size(bounds.size.width, px(1.)),
+                                ),
+                                rule,
+                            ));
+                            if let Some(density) = use_data.density {
+                                let largest = density.iter().copied().max().unwrap_or(1).max(1);
+                                let width = bounds.size.width / LANE_BUCKETS as f32;
+                                for (index, count) in density
+                                    .into_iter()
+                                    .enumerate()
+                                    .filter(|(_, count)| *count != 0)
+                                {
+                                    let height = px(3. + 10. * count as f32 / largest as f32);
+                                    let x = bounds.origin.x + width * index as f32;
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x, middle - height / 2.),
+                                            size(width, height),
+                                        ),
+                                        color,
+                                    ));
                                 }
-                            },
-                        )
-                        .size_full(),
-                    ),
-            )
+                            } else {
+                                for mark in &use_data.marks {
+                                    let segment = mark.horizontal_bounds(bounds, length);
+                                    let height = match mark.shape {
+                                        MarkShape::Span => px(8.),
+                                        MarkShape::Site => px(13.),
+                                        MarkShape::Connector => px(1.),
+                                    };
+                                    let width = segment.end - segment.start;
+                                    let paint = if selected == Some(mark.index) {
+                                        selected_color
+                                    } else {
+                                        color
+                                    };
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(segment.start, middle - height / 2.),
+                                            size(width, height),
+                                        ),
+                                        paint,
+                                    ));
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+            cx,
+        )
     }
+}
+
+impl FeatureMark {
+    fn horizontal_bounds(
+        &self,
+        bounds: Bounds<gpui::Pixels>,
+        length: usize,
+    ) -> std::ops::Range<gpui::Pixels> {
+        let start = self.range.start().offset() as f32 / length as f32;
+        let span = self.range.len() as f32 / length as f32;
+        let minimum = match self.shape {
+            MarkShape::Span | MarkShape::Site => px(3.),
+            MarkShape::Connector => px(1.),
+        };
+        let x = bounds.origin.x + bounds.size.width * start;
+        let end = (x + (bounds.size.width * span).max(minimum)).min(bounds.right());
+        x..end
+    }
+}
+
+pub(super) fn axis_row(
+    label: &str,
+    end: String,
+    height: gpui::Pixels,
+    plot: impl gpui::IntoElement,
+    cx: &App,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(height)
+        .child(
+            div()
+                .w(LANE_LABEL)
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(label.to_owned()),
+        )
+        .child(plot)
+        .child(
+            div()
+                .w(px(60.))
+                .flex_shrink_0()
+                .text_xs()
+                .text_right()
+                .text_color(cx.theme().muted_foreground)
+                .child(end),
+        )
 }
 
 impl ProteinViewer {
@@ -335,7 +329,7 @@ impl ProteinViewer {
             {
                 continue;
             }
-            let lane = Lane::from_feature(&feature.kind);
+            let lane = feature.kind.group();
             counts[lane as usize] += 1;
             lane_data[lane as usize].push(index, &feature.location, length);
         }
@@ -448,7 +442,9 @@ impl ProteinViewer {
                                     cx.notify();
                                 }),
                             )
-                            .selected(self.feature_sort == sort);
+                            .selected(self.feature_sort == sort)
+                            .w_full()
+                            .justify_start();
                         div()
                             .when_some(width, |this, width| this.w(width).flex_shrink_0())
                             .when(width.is_none(), |this| this.flex_1().min_w_0())
@@ -486,6 +482,13 @@ impl ProteinViewer {
                                 Button::new(("protein-feature-row", index))
                                     .ghost()
                                     .selected(viewer.feature_index == Some(index))
+                                    .accessibility_label(format!(
+                                        "{} · {} · {} · {}",
+                                        feature.label,
+                                        feature.kind.name(),
+                                        feature.location,
+                                        source(feature)
+                                    ))
                                     .w_full()
                                     .h(ROW)
                                     .child(

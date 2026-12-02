@@ -10,7 +10,7 @@ use gpui::{
     px, size, uniform_list,
 };
 
-use super::{Editor, ProteinViewer, ResidueColor};
+use super::{Editor, ProteinViewer, ResidueColor, features::axis_row};
 
 const ROW: Pixels = px(29.);
 const LABEL: Pixels = px(60.);
@@ -232,6 +232,7 @@ impl ProteinViewer {
                             .collect()
                     })
                     .track_scroll(&scroll)
+                    .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
                     .w_full()
                     .flex_1()
                     .min_h_0(),
@@ -315,7 +316,7 @@ impl ProteinViewer {
                 "Find",
                 cx.listener(|this, _, _, cx| this.start_find(cx)),
             ))
-            .when(!self.matches.is_empty(), |this| {
+            .when(self.matches.len() > 1, |this| {
                 this.child(self.button(
                     "protein-find-prev",
                     "Previous match",
@@ -351,107 +352,90 @@ impl ProteinViewer {
         let line = cx.theme().border;
         let accent = cx.theme().primary;
         let viewport = cx.theme().secondary;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(28.))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("1"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            let bounds = target.get();
-                            if bounds.size.width > px(0.) {
-                                let fraction = ((event.position.x - bounds.origin.x)
-                                    / bounds.size.width)
-                                    .clamp(0.0, 1.0);
-                                let offset =
-                                    ((length as f64 * fraction as f64) as usize).min(length - 1);
-                                this.select(ResidueRange::single(ResidueIndex::new(offset)), cx);
-                            }
-                        }),
-                    )
-                    .child(
-                        canvas(
-                            move |bounds, _, _| state.set(bounds),
-                            move |bounds, _, window, _| {
-                                let center = bounds.origin.y + bounds.size.height / 2.;
+        axis_row(
+            "1",
+            length.to_string(),
+            px(28.),
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        let bounds = target.get();
+                        if bounds.size.width > px(0.) {
+                            let fraction = ((event.position.x - bounds.origin.x)
+                                / bounds.size.width)
+                                .clamp(0.0, 1.0);
+                            let offset =
+                                ((length as f64 * fraction as f64) as usize).min(length - 1);
+                            this.select(ResidueRange::single(ResidueIndex::new(offset)), cx);
+                        }
+                    }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, _| state.set(bounds),
+                        move |bounds, _, window, _| {
+                            let center = bounds.origin.y + bounds.size.height / 2.;
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.origin.x, center),
+                                    size(bounds.size.width, px(1.)),
+                                ),
+                                line,
+                            ));
+                            for step in 0..=4 {
+                                let tick = bounds.origin.x
+                                    + (bounds.size.width - px(1.)) * step as f32 / 4.;
                                 window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(bounds.origin.x, center),
-                                        size(bounds.size.width, px(1.)),
-                                    ),
+                                    Bounds::new(point(tick, center - px(3.)), size(px(1.), px(7.))),
                                     line,
                                 ));
-                                for step in 0..=4 {
-                                    let tick = bounds.origin.x
-                                        + (bounds.size.width - px(1.)) * step as f32 / 4.;
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            point(tick, center - px(3.)),
-                                            size(px(1.), px(7.)),
-                                        ),
-                                        line,
-                                    ));
-                                }
-                                let (start, end) = if wrap {
-                                    let handle = scroll.0.borrow();
-                                    let first =
-                                        (-handle.base_handle.offset().y / ROW).max(0.0) as usize;
-                                    let rows = (handle.base_handle.bounds().size.height / ROW)
-                                        .ceil()
-                                        .max(1.0)
-                                        as usize;
-                                    (first * columns, (first + rows) * columns)
-                                } else {
-                                    (linear_start, linear_start + columns)
-                                };
-                                let start = start.min(sequence.symbols().len());
-                                let end = end.min(sequence.symbols().len());
-                                if let Some(range) = sequence.residues_in_symbols(start..end) {
-                                    paint_overview_range(
-                                        bounds,
-                                        range,
-                                        length,
-                                        center + px(4.),
-                                        px(5.),
-                                        viewport,
-                                        window,
-                                    );
-                                }
-                                if let Some(range) = selection {
-                                    paint_overview_range(
-                                        bounds,
-                                        range,
-                                        length,
-                                        center - px(3.),
-                                        px(7.),
-                                        accent,
-                                        window,
-                                    );
-                                }
-                            },
-                        )
-                        .size_full(),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(length.to_string()),
-            )
+                            }
+                            let (start, end) = if wrap {
+                                let handle = scroll.0.borrow();
+                                let first =
+                                    (-handle.base_handle.offset().y / ROW).max(0.0) as usize;
+                                let rows = (handle.base_handle.bounds().size.height / ROW)
+                                    .ceil()
+                                    .max(1.0) as usize;
+                                (first * columns, (first + rows) * columns)
+                            } else {
+                                (linear_start, linear_start + columns)
+                            };
+                            let start = start.min(sequence.symbols().len());
+                            let end = end.min(sequence.symbols().len());
+                            if let Some(range) = sequence.residues_in_symbols(start..end) {
+                                paint_overview_range(
+                                    bounds,
+                                    range,
+                                    length,
+                                    center + px(4.),
+                                    px(5.),
+                                    viewport,
+                                    window,
+                                );
+                            }
+                            if let Some(range) = selection {
+                                paint_overview_range(
+                                    bounds,
+                                    range,
+                                    length,
+                                    center - px(3.),
+                                    px(7.),
+                                    accent,
+                                    window,
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+            cx,
+        )
     }
 }
 
@@ -549,8 +533,8 @@ fn sequence_row(
     let click_hit = hit.clone();
     let click_entity = entity.downgrade();
     let drag_entity = entity.downgrade();
-    let up_entity = entity.downgrade();
     div()
+        .w_full()
         .h(ROW)
         .flex()
         .items_center()
@@ -598,9 +582,6 @@ fn sequence_row(
                             }
                         });
                     }
-                })
-                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                    let _ = up_entity.update(cx, |this, _| this.dragging = false);
                 })
                 .child(text),
         )

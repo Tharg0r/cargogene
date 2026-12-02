@@ -55,6 +55,10 @@ impl ProteinStats {
         for byte in symbols.iter().map(u8::to_ascii_uppercase) {
             match byte {
                 b'-' | b'.' => result.gaps += 1,
+                b'?' => {
+                    result.residues += 1;
+                    result.unsupported += 1;
+                }
                 b'*' => result.stops += 1,
                 b'A'..=b'Z' => {
                     result.composition[usize::from(byte - b'A')] += 1;
@@ -72,7 +76,13 @@ impl ProteinStats {
         // A terminal stop is notation. An internal stop separates peptides.
         if let Some(first) = first
             && result.unsupported == 0
-            && (result.stops == 0 || (result.stops == 1 && symbols.last() == Some(&b'*')))
+            && (result.stops == 0
+                || (result.stops == 1
+                    && symbols
+                        .iter()
+                        .rev()
+                        .find(|symbol| !matches!(symbol, b'-' | b'.'))
+                        == Some(&b'*')))
         {
             result.average_mass_da = Some(mass);
             let charge = |ph| net_charge(&result.composition, first, last, ph);
@@ -153,6 +163,7 @@ pub fn three_letter(residue: u8) -> &'static str {
         b'*' => " * ",
         b'-' => " - ",
         b'.' => " . ",
+        b'?' => " ? ",
         _ => "Xaa",
     }
 }
@@ -247,10 +258,10 @@ mod tests {
                 .average_mass_da
                 .is_none()
         );
-        let stats = ProteinStats::calculate(b"Ac-CX", 7.0);
-        assert_eq!(stats.residues, 4);
+        let stats = ProteinStats::calculate(b"Ac-CX?", 7.0);
+        assert_eq!(stats.residues, 5);
         assert_eq!(stats.gaps, 1);
-        assert_eq!(stats.unsupported, 1);
+        assert_eq!(stats.unsupported, 2);
         assert_eq!(stats.average_mass_da, None);
     }
 }
