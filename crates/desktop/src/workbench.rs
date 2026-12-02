@@ -1,9 +1,11 @@
 use crate::{
-    protein_document::{ProteinDocument, ProteinExtracted},
+    protein_document::{ProteinDocument, ProteinExtracted, ProteinOpened},
+    protein_lookup::{LookupEvent, ProteinLookup},
     ui,
 };
 use cargogene_import::{Document, Format, Limits, import, import_cram};
 use cargogene_protein::ProteinRecord;
+use cargogene_protein_reference::{ProteinRecord as ReferenceRecord, as_protein};
 use cargogene_protein_workbench::{LoadMode, read_proteins};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -15,7 +17,7 @@ use std::{
     },
 };
 
-actions!(cargogene, [Open, OpenCramWithReference]);
+actions!(cargogene, [Open, OpenCramWithReference, LookupProtein]);
 
 pub struct Workbench {
     focus: FocusHandle,
@@ -24,6 +26,7 @@ pub struct Workbench {
     picking: bool,
     cancel: Option<Arc<AtomicBool>>,
     status: Option<String>,
+    lookup: Option<Entity<ProteinLookup>>,
 }
 
 struct OpenDocument {
@@ -34,7 +37,7 @@ struct OpenDocument {
 
 enum DocumentView {
     File,
-    PendingProtein(Vec<ProteinRecord>),
+    PendingProtein(Vec<ProteinRecord>, Option<Arc<ReferenceRecord>>),
     Protein(Entity<ProteinDocument>),
 }
 
@@ -56,11 +59,51 @@ impl Workbench {
             picking: false,
             cancel: None,
             status: None,
+            lookup: None,
         }
     }
 
     fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
+        self.lookup = None;
         self.pick_file(false, cx);
+    }
+
+    fn lookup_protein(&mut self, _: &LookupProtein, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_lookup(window, cx);
+    }
+
+    fn show_lookup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lookup.is_some() {
+            return;
+        }
+        let target = self
+            .selected
+            .and_then(|index| match &self.documents[index].view {
+                DocumentView::Protein(protein) => Some(protein.clone()),
+                _ => None,
+            });
+        let entity = cx.new(|cx| ProteinLookup::new(target.is_some(), window, cx));
+        cx.subscribe(&entity, move |this, _, event: &LookupEvent, cx| {
+            this.status = None;
+            match event {
+                LookupEvent::Open(record) => this.open_reference(record.clone(), cx),
+                LookupEvent::Overlay(record) => {
+                    if let Some(target) = &target {
+                        match target.update(cx, |document, cx| {
+                            document.apply_reference(record.clone(), cx)
+                        }) {
+                            Ok(()) => this.lookup = None,
+                            Err(error) => this.status = Some(error),
+                        }
+                    }
+                }
+                LookupEvent::Close => this.lookup = None,
+            }
+            cx.notify();
+        })
+        .detach();
+        self.lookup = Some(entity);
+        cx.notify();
     }
 
     fn open_cram_with_reference(
@@ -163,7 +206,7 @@ impl Workbench {
                             }
                             let view = match proteins {
                                 Ok(records) if !records.is_empty() => {
-                                    DocumentView::PendingProtein(records)
+                                    DocumentView::PendingProtein(records, None)
                                 }
                                 Ok(_) => DocumentView::File,
                                 Err(error) => {
@@ -212,7 +255,8 @@ impl Workbench {
                 if !canceled {
                     match result {
                         Ok(records) if !records.is_empty() => {
-                            this.documents[index].view = DocumentView::PendingProtein(records);
+                            this.documents[index].view =
+                                DocumentView::PendingProtein(records, None);
                         }
                         Ok(_) => this.status = Some("The file contains no protein records.".into()),
                         Err(error) => this.status = Some(error.to_string()),
@@ -224,12 +268,29 @@ impl Workbench {
         .detach();
     }
 
-    fn open_records(&mut self, title: String, records: Vec<ProteinRecord>, cx: &mut Context<Self>) {
+    fn open_reference(&mut self, reference: Arc<ReferenceRecord>, cx: &mut Context<Self>) {
+        match as_protein(&reference) {
+            Ok(record) => {
+                self.lookup = None;
+                let title = format!("{} · {}", reference.accession, reference.name);
+                self.open_records(title, vec![record], Some(reference), cx);
+            }
+            Err(error) => self.status = Some(error.to_string()),
+        }
+    }
+
+    fn open_records(
+        &mut self,
+        title: String,
+        records: Vec<ProteinRecord>,
+        reference: Option<Arc<ReferenceRecord>>,
+        cx: &mut Context<Self>,
+    ) {
         self.selected = Some(self.documents.len());
         self.documents.push(OpenDocument {
             title,
             source: None,
-            view: DocumentView::PendingProtein(records),
+            view: DocumentView::PendingProtein(records, reference),
         });
         cx.notify();
     }
@@ -237,11 +298,16 @@ impl Workbench {
     fn prepare_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected else { return };
         let view = &mut self.documents[index].view;
-        if let DocumentView::PendingProtein(records) = view {
+        if let DocumentView::PendingProtein(records, reference) = view {
             let records = std::mem::take(records);
-            let entity = cx.new(|cx| ProteinDocument::new(records, window, cx));
+            let reference = reference.take();
+            let entity = cx.new(|cx| ProteinDocument::new(records, reference, window, cx));
             cx.subscribe(&entity, |this, _, event: &ProteinExtracted, cx| {
-                this.open_records(event.0.name.clone(), vec![event.0.clone()], cx);
+                this.open_records(event.0.name.clone(), vec![event.0.clone()], None, cx);
+            })
+            .detach();
+            cx.subscribe(&entity, |this, _, event: &ProteinOpened, cx| {
+                this.open_reference(event.0.clone(), cx);
             })
             .detach();
             *view = DocumentView::Protein(entity);
@@ -249,18 +315,30 @@ impl Workbench {
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let rows = self.documents.iter().enumerate().map(|(index, doc)| {
+        let rows = std::iter::once(
+            ui::sidebar_row(
+                "lookup-protein",
+                "Look up protein…",
+                self.lookup.is_some(),
+                cx.listener(|this, _, window, cx| this.show_lookup(window, cx)),
+                cx,
+            )
+            .into_any_element(),
+        )
+        .chain(self.documents.iter().enumerate().map(|(index, doc)| {
             ui::sidebar_row(
                 ("file", index),
                 doc.title.clone(),
-                self.selected == Some(index),
+                self.lookup.is_none() && self.selected == Some(index),
                 cx.listener(move |this, _, _, cx| {
                     this.selected = Some(index);
+                    this.lookup = None;
                     cx.notify();
                 }),
                 cx,
             )
-        });
+            .into_any_element()
+        }));
         ui::sidebar("files", "Files", rows, cx)
     }
 }
@@ -340,6 +418,7 @@ impl Render for Workbench {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_cram_with_reference))
+            .on_action(cx.listener(Self::lookup_protein))
             .when_some(self.status.clone(), |pane, message| {
                 pane.child(ui::status_bar(message, cx).when_some(
                     self.cancel.clone(),
@@ -359,11 +438,23 @@ impl Render for Workbench {
                     .flex_1()
                     .min_h_0()
                     .child(self.sidebar(cx))
-                    .when_some(selected, |workspace, doc| match &doc.view {
-                        DocumentView::Protein(protein) => workspace.child(protein.clone()),
-                        _ => workspace.when_some(doc.source.clone(), |workspace, source| {
-                            workspace.child(document(source, cx))
-                        }),
+                    .map(|workspace| {
+                        if let Some(lookup) = &self.lookup {
+                            workspace.child(ui::document_pane(
+                                "Look up protein",
+                                "",
+                                lookup.clone(),
+                                cx,
+                            ))
+                        } else {
+                            workspace.when_some(selected, |workspace, doc| match &doc.view {
+                                DocumentView::Protein(protein) => workspace.child(protein.clone()),
+                                _ => workspace
+                                    .when_some(doc.source.clone(), |workspace, source| {
+                                        workspace.child(document(source, cx))
+                                    }),
+                            })
+                        }
                     }),
             )
             .child(ui::bottom_bar(path, cx))

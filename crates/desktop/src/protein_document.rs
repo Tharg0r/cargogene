@@ -3,37 +3,80 @@ use crate::{
     ui,
 };
 use cargogene_protein::ProteinRecord;
+use cargogene_protein_reference::{
+    ProteinRecord as ReferenceRecord, annotation_features, interpro_overlay_features,
+};
 use cargogene_protein_workbench::{save, write_fasta};
 use gpui::{component::ActiveTheme, prelude::FluentBuilder, *};
-use std::io;
+use std::{io, sync::Arc};
 
 mod properties;
+mod references;
 use properties::PropertiesView;
+use references::{ReferenceEvent, ReferenceView};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Sequence,
     Features,
     Properties,
+    References,
 }
 
 pub struct ProteinDocument {
     viewer: Entity<ProteinViewer>,
     properties: Entity<PropertiesView>,
+    reference: Option<Arc<ReferenceRecord>>,
+    references: Entity<ReferenceView>,
     pane: Pane,
     export_pending: bool,
     status: Option<String>,
     _viewer_subscription: Subscription,
+    _reference_subscription: Subscription,
 }
 
 pub struct ProteinExtracted(pub ProteinRecord);
+pub struct ProteinOpened(pub Arc<ReferenceRecord>);
 
 impl EventEmitter<ProteinExtracted> for ProteinDocument {}
+impl EventEmitter<ProteinOpened> for ProteinDocument {}
 
 impl ProteinDocument {
-    pub fn new(records: Vec<ProteinRecord>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        records: Vec<ProteinRecord>,
+        reference: Option<Arc<ReferenceRecord>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let viewer = cx.new(|cx| ProteinViewer::new(records, window, cx));
         let properties = cx.new(|_| PropertiesView::new());
+        let references = cx.new(|cx| ReferenceView::new(reference.clone(), window, cx));
+        let reference_subscription = cx.subscribe(&references, |this, _, event, cx| match event {
+            ReferenceEvent::Open(record) => cx.emit(ProteinOpened(record.clone())),
+            ReferenceEvent::InterPro(overlay) => {
+                let Some(record) = this.reference.as_ref() else {
+                    return;
+                };
+                let Some(local) = this.viewer.read(cx).active_record() else {
+                    return;
+                };
+                if !record.matches_sequence(local.sequence.symbols()) {
+                    this.status = Some("The protein changed before InterPro data arrived.".into());
+                } else {
+                    let sequence = local.sequence.clone();
+                    match interpro_overlay_features(record, overlay) {
+                        Ok(features) => {
+                            this.viewer.update(cx, |viewer, cx| {
+                                viewer.apply_features(&sequence, features, cx)
+                            });
+                            this.status = None;
+                        }
+                        Err(error) => this.status = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            }
+        });
         let subscription = cx.subscribe(&viewer, |this, _, event: &ProteinViewerEvent, cx| {
             if let ProteinViewerEvent::Extracted(record) = event {
                 cx.emit(ProteinExtracted(record.clone()));
@@ -41,15 +84,21 @@ impl ProteinDocument {
             if this.pane == Pane::Properties {
                 this.refresh_properties(cx);
             }
+            if this.pane == Pane::References {
+                this.refresh_references(cx);
+            }
             cx.notify();
         });
         Self {
             viewer,
             properties,
+            reference,
+            references,
             pane: Pane::Sequence,
             export_pending: false,
             status: None,
             _viewer_subscription: subscription,
+            _reference_subscription: reference_subscription,
         }
     }
 
@@ -57,6 +106,7 @@ impl ProteinDocument {
         self.pane = pane;
         match pane {
             Pane::Properties => self.refresh_properties(cx),
+            Pane::References => self.refresh_references(cx),
             Pane::Sequence | Pane::Features => {
                 let target = if pane == Pane::Sequence {
                     ProteinPane::Sequence
@@ -68,6 +118,43 @@ impl ProteinDocument {
             }
         }
         cx.notify();
+    }
+
+    pub fn apply_reference(
+        &mut self,
+        reference: Arc<ReferenceRecord>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(record) = self.viewer.read(cx).active_record() else {
+            return Err("Open a protein before adding reference features.".into());
+        };
+        if !reference.matches_sequence(record.sequence.symbols()) {
+            return Err("The reference sequence differs from the active protein. Open it as a separate document.".into());
+        }
+        let sequence = record.sequence.clone();
+        let features = annotation_features(&reference);
+        self.viewer.update(cx, |viewer, cx| {
+            viewer.apply_features(&sequence, features, cx)
+        });
+        self.reference = Some(reference);
+        self.set_pane(Pane::References, cx);
+        Ok(())
+    }
+
+    fn refresh_references(&self, cx: &mut Context<Self>) {
+        let viewer = self.viewer.read(cx);
+        let selection = viewer.selection();
+        let reference = self
+            .reference
+            .as_ref()
+            .filter(|reference| {
+                viewer
+                    .active_record()
+                    .is_some_and(|record| reference.matches_sequence(record.sequence.symbols()))
+            })
+            .cloned();
+        self.references
+            .update(cx, |view, cx| view.set_input(reference, selection, cx));
     }
 
     fn refresh_properties(&self, cx: &mut Context<Self>) {
@@ -158,6 +245,7 @@ impl Render for ProteinDocument {
             (Pane::Sequence, "Sequence"),
             (Pane::Features, "Features"),
             (Pane::Properties, "Properties"),
+            (Pane::References, "References"),
         ];
         let toolbar = div()
             .flex()
@@ -205,6 +293,7 @@ impl Render for ProteinDocument {
                         .min_w_0()
                         .child(match self.pane {
                             Pane::Properties => self.properties.clone().into_any_element(),
+                            Pane::References => self.references.clone().into_any_element(),
                             _ => self.viewer.clone().into_any_element(),
                         }),
                 ),
