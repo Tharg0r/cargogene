@@ -1,5 +1,6 @@
 use crate::{
     protein::{ProteinPane, ProteinViewer, ProteinViewerEvent},
+    structure_panel::{ResiduePicked, StructurePanel},
     ui,
 };
 use cargogene_protein::ProteinRecord;
@@ -21,6 +22,7 @@ enum Pane {
     Features,
     Properties,
     References,
+    Structure,
 }
 
 pub struct ProteinDocument {
@@ -28,11 +30,13 @@ pub struct ProteinDocument {
     properties: Entity<PropertiesView>,
     reference: Option<Arc<ReferenceRecord>>,
     references: Entity<ReferenceView>,
+    structure: Entity<StructurePanel>,
     pane: Pane,
     export_pending: bool,
     status: Option<String>,
     _viewer_subscription: Subscription,
     _reference_subscription: Subscription,
+    _structure_subscription: Subscription,
 }
 
 pub struct ProteinExtracted(pub ProteinRecord);
@@ -51,6 +55,12 @@ impl ProteinDocument {
         let viewer = cx.new(|cx| ProteinViewer::new(records, window, cx));
         let properties = cx.new(|_| PropertiesView::new());
         let references = cx.new(|cx| ReferenceView::new(reference.clone(), window, cx));
+        let structure = cx.new(|cx| StructurePanel::new(window, cx));
+        let structure_subscription =
+            cx.subscribe(&structure, |this, _, residue: &ResiduePicked, cx| {
+                this.viewer
+                    .update(cx, |viewer, cx| viewer.select(Some(residue.0), cx));
+            });
         let reference_subscription = cx.subscribe(&references, |this, _, event, cx| match event {
             ReferenceEvent::Open(record) => cx.emit(ProteinOpened(record.clone())),
             ReferenceEvent::InterPro(overlay) => {
@@ -87,6 +97,9 @@ impl ProteinDocument {
             if this.pane == Pane::References {
                 this.refresh_references(cx);
             }
+            if this.pane == Pane::Structure {
+                this.refresh_structure(cx);
+            }
             cx.notify();
         });
         Self {
@@ -94,11 +107,13 @@ impl ProteinDocument {
             properties,
             reference,
             references,
+            structure,
             pane: Pane::Sequence,
             export_pending: false,
             status: None,
             _viewer_subscription: subscription,
             _reference_subscription: reference_subscription,
+            _structure_subscription: structure_subscription,
         }
     }
 
@@ -107,6 +122,7 @@ impl ProteinDocument {
         match pane {
             Pane::Properties => self.refresh_properties(cx),
             Pane::References => self.refresh_references(cx),
+            Pane::Structure => self.refresh_structure(cx),
             Pane::Sequence | Pane::Features => {
                 let target = if pane == Pane::Sequence {
                     ProteinPane::Sequence
@@ -118,6 +134,23 @@ impl ProteinDocument {
             }
         }
         cx.notify();
+    }
+
+    fn refresh_structure(&self, cx: &mut Context<Self>) {
+        let viewer = self.viewer.read(cx);
+        let Some(record) = viewer.active_record() else {
+            return;
+        };
+        let sequence = record.sequence.clone();
+        let range = viewer.selection();
+        let reference = self
+            .reference
+            .as_ref()
+            .filter(|reference| reference.matches_sequence(sequence.symbols()))
+            .cloned();
+        self.structure.update(cx, |panel, cx| {
+            panel.set_input(sequence, range, reference, cx)
+        });
     }
 
     pub fn apply_reference(
@@ -245,6 +278,7 @@ impl Render for ProteinDocument {
             (Pane::Sequence, "Sequence"),
             (Pane::Features, "Features"),
             (Pane::Properties, "Properties"),
+            (Pane::Structure, "Structure"),
             (Pane::References, "References"),
         ];
         let toolbar = div()
@@ -293,6 +327,7 @@ impl Render for ProteinDocument {
                         .min_w_0()
                         .child(match self.pane {
                             Pane::Properties => self.properties.clone().into_any_element(),
+                            Pane::Structure => self.structure.clone().into_any_element(),
                             Pane::References => self.references.clone().into_any_element(),
                             _ => self.viewer.clone().into_any_element(),
                         }),

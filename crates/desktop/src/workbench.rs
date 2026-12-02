@@ -1,6 +1,7 @@
 use crate::{
     protein_document::{ProteinDocument, ProteinExtracted, ProteinOpened},
     protein_lookup::{LookupEvent, ProteinLookup},
+    structure_panel::StructurePanel,
     ui,
 };
 use cargogene_import::{Document, Format, Limits, import, import_cram};
@@ -17,7 +18,10 @@ use std::{
     },
 };
 
-actions!(cargogene, [Open, OpenCramWithReference, LookupProtein]);
+actions!(
+    cargogene,
+    [Open, OpenCramWithReference, LookupProtein, LookupStructure]
+);
 
 pub struct Workbench {
     focus: FocusHandle,
@@ -39,6 +43,8 @@ enum DocumentView {
     File,
     PendingProtein(Vec<ProteinRecord>, Option<Arc<ReferenceRecord>>),
     Protein(Entity<ProteinDocument>),
+    PendingStructure(Option<PathBuf>),
+    Structure(Entity<StructurePanel>),
 }
 
 fn filename(path: &Path) -> String {
@@ -70,6 +76,22 @@ impl Workbench {
 
     fn lookup_protein(&mut self, _: &LookupProtein, window: &mut Window, cx: &mut Context<Self>) {
         self.show_lookup(window, cx);
+    }
+
+    fn lookup_structure(&mut self, _: &LookupStructure, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_structure(None, cx);
+    }
+
+    fn open_structure(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let title = path.as_deref().map_or_else(|| "Structure".into(), filename);
+        self.lookup = None;
+        self.selected = Some(self.documents.len());
+        self.documents.push(OpenDocument {
+            title,
+            source: None,
+            view: DocumentView::PendingStructure(path),
+        });
+        cx.notify();
     }
 
     fn show_lookup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,6 +187,10 @@ impl Workbench {
     }
 
     fn load(&mut self, path: PathBuf, reference: Option<PathBuf>, cx: &mut Context<Self>) {
+        if reference.is_none() && cargogene_structure::Format::from_path(&path).is_some() {
+            self.open_structure(Some(path), cx);
+            return;
+        }
         let name = filename(&path);
         self.status = Some(format!("Opening {name}…"));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -298,7 +324,16 @@ impl Workbench {
     fn prepare_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.selected else { return };
         let view = &mut self.documents[index].view;
-        if let DocumentView::PendingProtein(records, reference) = view {
+        if let DocumentView::PendingStructure(path) = view {
+            let path = path.take();
+            *view = DocumentView::Structure(cx.new(|cx| {
+                let mut panel = StructurePanel::new(window, cx);
+                if let Some(path) = path {
+                    panel.load_path(path, cx);
+                }
+                panel
+            }));
+        } else if let DocumentView::PendingProtein(records, reference) = view {
             let records = std::mem::take(records);
             let reference = reference.take();
             let entity = cx.new(|cx| ProteinDocument::new(records, reference, window, cx));
@@ -419,6 +454,7 @@ impl Render for Workbench {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::open_cram_with_reference))
             .on_action(cx.listener(Self::lookup_protein))
+            .on_action(cx.listener(Self::lookup_structure))
             .when_some(self.status.clone(), |pane, message| {
                 pane.child(ui::status_bar(message, cx).when_some(
                     self.cancel.clone(),
@@ -449,6 +485,9 @@ impl Render for Workbench {
                         } else {
                             workspace.when_some(selected, |workspace, doc| match &doc.view {
                                 DocumentView::Protein(protein) => workspace.child(protein.clone()),
+                                DocumentView::Structure(structure) => workspace.child(
+                                    ui::document_pane(doc.title.clone(), "", structure.clone(), cx),
+                                ),
                                 _ => workspace
                                     .when_some(doc.source.clone(), |workspace, source| {
                                         workspace.child(document(source, cx))
