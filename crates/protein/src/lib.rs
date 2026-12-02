@@ -1,10 +1,12 @@
 //! Protein sequences, residue coordinates, and annotations.
 
+mod axis;
 mod edits;
 mod extraction;
 pub mod properties;
 mod search;
 
+pub use axis::ResidueAxis;
 pub use edits::ProteinEditError;
 pub use extraction::{FragmentProvenance, OmittedFeatures};
 pub use search::{ProteinSearch, SearchMode};
@@ -105,6 +107,10 @@ pub struct ProteinSequence {
     skipped: Arc<[usize]>,
 }
 
+pub fn peptide_segments(symbols: &[u8]) -> impl Iterator<Item = &[u8]> {
+    symbols.split(|&symbol| symbol == b'*')
+}
+
 impl ProteinSequence {
     pub fn new(symbols: impl Into<Vec<u8>>) -> Result<Self, SequenceError> {
         let symbols = symbols.into();
@@ -133,6 +139,14 @@ impl ProteinSequence {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub fn has_internal_stop(&self) -> bool {
+        peptide_segments(&self.symbols)
+            .filter(|segment| segment.iter().any(|byte| !matches!(byte, b'-' | b'.')))
+            .take(2)
+            .count()
+            == 2
     }
 
     pub fn residue_at_symbol(&self, offset: usize) -> Option<ResidueIndex> {
@@ -364,7 +378,10 @@ impl FeatureLocation {
         if BINS == 0 || self.bounds().is_none_or(|range| range.end() > length) {
             return;
         }
-        let bin = |offset: usize| (offset as u128 * BINS as u128 / length as u128) as usize;
+        let Some(axis) = ResidueAxis::new(length) else {
+            return;
+        };
+        let bin = |offset| axis.bin_index(offset, BINS);
         let mut occupied = [false; BINS];
         let mut add_range = |range: ResidueRange| {
             let start = bin(range.start().offset());
