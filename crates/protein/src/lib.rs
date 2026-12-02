@@ -199,7 +199,7 @@ impl fmt::Display for SequenceError {
 
 impl std::error::Error for SequenceError {}
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SourceReference {
     pub database: String,
     pub accession: String,
@@ -228,9 +228,36 @@ impl ProteinRecord {
             source: None,
         }
     }
+
+    pub fn add_features(&mut self, features: Vec<ProteinFeature>) -> usize {
+        let length = self.sequence.len();
+        let mut existing = self
+            .features
+            .iter()
+            .collect::<std::collections::HashSet<_>>();
+        let keep = features
+            .iter()
+            .map(|feature| {
+                feature
+                    .location
+                    .bounds()
+                    .is_none_or(|range| range.end() <= length)
+                    && existing.insert(feature)
+            })
+            .collect::<Vec<_>>();
+        drop(existing);
+        let before = self.features.len();
+        self.features.extend(
+            features
+                .into_iter()
+                .zip(keep)
+                .filter_map(|(feature, keep)| keep.then_some(feature)),
+        );
+        self.features.len() - before
+    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ProteinFeature {
     pub kind: FeatureKind,
     pub label: String,
@@ -255,7 +282,7 @@ impl ProteinFeature {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum FeatureLocation {
     Span(ResidueRange),
     Site(ResidueIndex),
@@ -381,7 +408,7 @@ impl fmt::Display for FeatureLocation {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum FeatureKind {
     Domain,
     Family,

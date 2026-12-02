@@ -1,14 +1,41 @@
+mod comparison;
+mod figure;
 mod load;
+mod predictions;
 mod profile;
+mod translation;
 
+pub use comparison::{
+    Comparison, ComparisonMethod, DotPlot, column_logo, compare, dot_plot, transfer_annotations,
+};
+pub use figure::{write_feature_csv, write_feature_pdf, write_feature_svg};
 pub use load::{LoadMode, read_proteins};
+pub use predictions::read_predictions;
 pub use profile::{Profile, ProfileParameters, Property, profile, write_profile_csv};
+pub use translation::{
+    CdsProduct, CodonMapping, GenomicBase, Strand, Translation, read_coding_sequences,
+};
 
 use cargogene_protein::ProteinRecord;
 use std::{
     io::{self, Write},
     path::Path,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FastaLoss {
+    Features,
+    Provenance,
+}
+
+pub fn fasta_losses(record: &ProteinRecord) -> impl Iterator<Item = FastaLoss> {
+    [
+        (!record.features.is_empty()).then_some(FastaLoss::Features),
+        (record.source.is_some() || record.accession.is_some()).then_some(FastaLoss::Provenance),
+    ]
+    .into_iter()
+    .flatten()
+}
 
 pub fn write_fasta(
     record: &ProteinRecord,
