@@ -848,7 +848,9 @@ version = "0.1.0"
 dependencies = [
  "cargogene-import",
  "cargogene-protein",
+ "cargogene-protein-reference",
  "cargogene-protein-workbench",
+ "dirs 6.0.0",
  "gpui-kit",
 ]
 
@@ -874,6 +876,27 @@ name = "cargogene-protein"
 version = "0.1.0"
 dependencies = [
  "regex",
+]
+
+[[package]]
+name = "cargogene-protein-reference"
+version = "0.1.0"
+dependencies = [
+ "cargogene-protein",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "memchr",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

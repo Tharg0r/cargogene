@@ -4,6 +4,7 @@ members = [
     "crates/desktop",
     "crates/protein",
     "crates/protein-workbench",
+    "crates/protein-reference",
 ]
 default-members = ["crates/desktop"]
 resolver = "3"
