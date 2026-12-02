@@ -1,5 +1,7 @@
 extern crate gpui_kit as gpui;
 
+mod protein;
+mod protein_document;
 mod ui;
 mod workbench;
 use gpui::*;

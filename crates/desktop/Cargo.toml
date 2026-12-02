@@ -10,4 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 cargogene-import = { path = "../import" }
+cargogene-protein = { path = "../protein" }
+cargogene-protein-workbench = { path = "../protein-workbench" }
 gpui-kit = "0.11.0"
