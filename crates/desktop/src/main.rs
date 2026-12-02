@@ -3,10 +3,12 @@ extern crate gpui_kit as gpui;
 mod protein;
 mod protein_document;
 mod protein_lookup;
+mod protein_structure;
+mod structure_panel;
 mod ui;
 mod workbench;
 use gpui::*;
-use workbench::{LookupProtein, Open, OpenCramWithReference, Workbench};
+use workbench::{LookupProtein, LookupStructure, Open, OpenCramWithReference, Workbench};
 
 actions!(cargogene, [Quit]);
 
@@ -28,6 +30,7 @@ fn main() {
                 MenuItem::action("Open…", Open),
                 MenuItem::action("Open CRAM with Reference…", OpenCramWithReference),
                 MenuItem::action("Look Up Protein…", LookupProtein),
+                MenuItem::action("Open Structure Viewer", LookupStructure),
             ]),
         ]);
         cx.on_window_closed(|cx, _| {
