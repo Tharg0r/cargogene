@@ -847,6 +847,8 @@ name = "cargogene-desktop"
 version = "0.1.0"
 dependencies = [
  "cargogene-import",
+ "cargogene-protein",
+ "cargogene-protein-workbench",
  "gpui-kit",
 ]
 
@@ -865,6 +867,23 @@ dependencies = [
  "sha2 0.11.2",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "cargogene-protein"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
+name = "cargogene-protein-workbench"
+version = "0.1.0"
+dependencies = [
+ "cargogene-import",
+ "cargogene-protein",
+ "gb-io",
+ "tempfile",
 ]
 
 [[package]]

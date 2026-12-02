@@ -1,0 +1,8 @@
+[package]
+name = "cargogene-protein"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
