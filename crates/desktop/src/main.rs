@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+mod coding_sequences;
 mod protein;
 mod protein_document;
 mod protein_lookup;

@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use cargogene_protein::{
-    FeatureGroup as Lane, FeatureLocation, ProteinFeature, ResidueIndex, ResidueRange,
+    FeatureGroup as Lane, FeatureLocation, ProteinFeature, ResidueAxis, ResidueIndex, ResidueRange,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -15,7 +15,7 @@ use gpui::{
     div, fill, point, px, size, uniform_list,
 };
 
-use super::{Editor, ProteinViewer};
+use super::{EditTarget, ProteinViewer};
 
 const ROW: gpui::Pixels = px(29.);
 const LANE_LABEL: gpui::Pixels = px(104.);
@@ -68,13 +68,13 @@ struct FeatureMark {
 enum MarkShape {
     Span,
     Site,
+    Bond,
     Connector,
 }
 
 struct LaneData {
     marks: Vec<FeatureMark>,
-    density: Option<[usize; LANE_BUCKETS]>,
-    detailed: bool,
+    density: Option<Box<[usize; LANE_BUCKETS]>>,
 }
 
 impl LaneData {
@@ -82,22 +82,33 @@ impl LaneData {
         Self {
             marks: Vec::new(),
             density: None,
-            detailed: true,
         }
     }
 
-    fn push(&mut self, index: usize, location: &FeatureLocation, total: usize) {
+    fn push(&mut self, index: usize, features: &[ProteinFeature], total: usize) {
+        let location = &features[index].location;
         let Some(range) = location.bounds().filter(|range| range.end() <= total) else {
             return;
         };
-        if self.marks.len() > LANE_BUCKETS && self.detailed {
-            self.detailed = false;
-            for mark in self.marks.drain(..) {
-                Self::count(&mut self.density, mark.range, total);
-            }
+        if let Some(bins) = &mut self.density {
+            location.count_bins(total, bins);
+            return;
         }
-        if !self.detailed {
-            Self::count(&mut self.density, range, total);
+        let new_marks = match location {
+            FeatureLocation::Span(_) | FeatureLocation::Site(_) => 1,
+            FeatureLocation::Bond(_, _) => 3,
+            FeatureLocation::Segments(segments) => segments.len().saturating_add(1),
+            FeatureLocation::Unmapped(_) => 0,
+        };
+        if self.marks.len().saturating_add(new_marks) > LANE_BUCKETS {
+            let mut bins = Box::new([0; LANE_BUCKETS]);
+            // The marks for one feature are consecutive.
+            self.marks.dedup_by_key(|mark| mark.index);
+            for mark in self.marks.drain(..) {
+                features[mark.index].location.count_bins(total, &mut bins);
+            }
+            location.count_bins(total, &mut bins);
+            self.density = Some(bins);
             return;
         }
         let mut push = |range, shape| {
@@ -111,7 +122,7 @@ impl LaneData {
             FeatureLocation::Span(range) => push(*range, MarkShape::Span),
             FeatureLocation::Site(_) => push(range, MarkShape::Site),
             FeatureLocation::Bond(a, b) => {
-                push(range, MarkShape::Connector);
+                push(range, MarkShape::Bond);
                 push(ResidueRange::single(*a).unwrap_or(range), MarkShape::Site);
                 push(ResidueRange::single(*b).unwrap_or(range), MarkShape::Site);
             }
@@ -125,22 +136,14 @@ impl LaneData {
         }
     }
 
-    fn count(density: &mut Option<[usize; LANE_BUCKETS]>, range: ResidueRange, total: usize) {
-        let density = density.get_or_insert([0; LANE_BUCKETS]);
-        let start = range.start().offset() * LANE_BUCKETS / total;
-        let end = (range.end() - 1) * LANE_BUCKETS / total;
-        for bin in &mut density[start..=end] {
-            *bin += 1;
-        }
-    }
-
     fn render(
         self,
         lane: Lane,
-        length: usize,
+        axis: ResidueAxis,
         selected: Option<usize>,
         cx: &Context<ProteinViewer>,
     ) -> Div {
+        let length = axis.residue_count();
         let color = lane_color(lane, cx);
         let selected_color = cx.theme().primary;
         let rule = cx.theme().border;
@@ -173,8 +176,8 @@ impl LaneData {
                             .iter()
                             .rev()
                             .find(|mark| {
-                                let segment = mark.horizontal_bounds(bounds, length);
-                                event.position.x >= segment.start && event.position.x <= segment.end
+                                mark.horizontal_bounds(bounds, axis)
+                                    .contains(&event.position.x)
                             })
                             .map(|mark| mark.index);
                         if let Some(index) = hit {
@@ -196,31 +199,37 @@ impl LaneData {
                                 ),
                                 rule,
                             ));
-                            if let Some(density) = use_data.density {
-                                let largest = density.iter().copied().max().unwrap_or(1).max(1);
-                                let width = bounds.size.width / LANE_BUCKETS as f32;
-                                for (index, count) in density
-                                    .into_iter()
-                                    .enumerate()
-                                    .filter(|(_, count)| *count != 0)
-                                {
+                            if let Some(density) = &use_data.density {
+                                let bars = density.iter().copied().enumerate().filter_map(
+                                    |(index, count)| {
+                                        if count == 0 {
+                                            return None;
+                                        }
+                                        axis.bin_cells(index, LANE_BUCKETS)
+                                            .map(|cells| (axis.span(cells), count))
+                                    },
+                                );
+                                let largest =
+                                    bars.clone().map(|(_, count)| count).max().unwrap_or(1);
+                                for (edges, count) in bars {
                                     let height = px(3. + 10. * count as f32 / largest as f32);
-                                    let x = bounds.origin.x + width * index as f32;
+                                    let start = plot_position(bounds, edges.start);
+                                    let end = plot_position(bounds, edges.end);
                                     window.paint_quad(fill(
                                         Bounds::new(
-                                            point(x, middle - height / 2.),
-                                            size(width, height),
+                                            point(start, middle - height / 2.),
+                                            size(end - start, height),
                                         ),
                                         color,
                                     ));
                                 }
                             } else {
                                 for mark in &use_data.marks {
-                                    let segment = mark.horizontal_bounds(bounds, length);
+                                    let segment = mark.horizontal_bounds(bounds, axis);
                                     let height = match mark.shape {
                                         MarkShape::Span => px(8.),
                                         MarkShape::Site => px(13.),
-                                        MarkShape::Connector => px(1.),
+                                        MarkShape::Bond | MarkShape::Connector => px(1.),
                                     };
                                     let width = segment.end - segment.start;
                                     let paint = if selected == Some(mark.index) {
@@ -250,18 +259,25 @@ impl FeatureMark {
     fn horizontal_bounds(
         &self,
         bounds: Bounds<gpui::Pixels>,
-        length: usize,
+        axis: ResidueAxis,
     ) -> std::ops::Range<gpui::Pixels> {
-        let start = self.range.start().offset() as f32 / length as f32;
-        let span = self.range.len() as f32 / length as f32;
-        let minimum = match self.shape {
-            MarkShape::Span | MarkShape::Site => px(3.),
-            MarkShape::Connector => px(1.),
+        let edges = match self.shape {
+            MarkShape::Site => {
+                let center = plot_position(bounds, axis.center(self.range.start()));
+                return center - px(1.5)..center + px(1.5);
+            }
+            MarkShape::Bond => {
+                let last = ResidueIndex::new(self.range.end() - 1);
+                axis.center(self.range.start())..axis.center(last)
+            }
+            MarkShape::Span | MarkShape::Connector => axis.span(self.range),
         };
-        let x = bounds.origin.x + bounds.size.width * start;
-        let end = (x + (bounds.size.width * span).max(minimum)).min(bounds.right());
-        x..end
+        plot_position(bounds, edges.start)..plot_position(bounds, edges.end)
     }
+}
+
+fn plot_position(bounds: Bounds<gpui::Pixels>, fraction: f64) -> gpui::Pixels {
+    bounds.origin.x + bounds.size.width * fraction as f32
 }
 
 pub(super) fn axis_row(
@@ -312,8 +328,11 @@ impl ProteinViewer {
         let Some(record) = self.active_record() else {
             return div();
         };
-        let length = record.sequence.len();
-        if length == 0 || record.features.is_empty() {
+        let Some(axis) = ResidueAxis::new(record.sequence.len()) else {
+            return div();
+        };
+        let length = axis.residue_count();
+        if record.features.is_empty() {
             return div();
         }
         let query = self.filter.read(cx).value().trim().to_ascii_lowercase();
@@ -331,7 +350,7 @@ impl ProteinViewer {
             }
             let lane = feature.kind.group();
             counts[lane as usize] += 1;
-            lane_data[lane as usize].push(index, &feature.location, length);
+            lane_data[lane as usize].push(index, &record.features, length);
         }
         let mut defaults = [false; LANES];
         for (index, _) in counts
@@ -379,7 +398,7 @@ impl ProteinViewer {
                     .zip(lane_data)
                     .filter_map(|(lane, data)| {
                         (counts[lane as usize] > 0 && self.tracks.active(lane, defaults))
-                            .then(|| data.render(lane, length, self.feature_index, cx))
+                            .then(|| data.render(lane, axis, self.feature_index, cx))
                     }),
             )
     }
@@ -589,9 +608,9 @@ impl ProteinViewer {
                     .when(feature.source.is_none(), |this| {
                         this.child(self.button(
                             "protein-feature-edit",
-                            "Rename",
+                            "Edit annotation",
                             cx.listener(move |this, _, window, cx| {
-                                this.begin_edit(Editor::Annotation(Some(index)), window, cx);
+                                this.begin_edit(EditTarget::Update(index), window, cx);
                             }),
                         ))
                     })
@@ -650,4 +669,27 @@ fn source(feature: &ProteinFeature) -> &str {
         .source
         .as_ref()
         .map_or("Local", |source| source.database.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_use_residue_centers_and_span_boundaries() {
+        let axis = ResidueAxis::new(4).unwrap();
+        let bounds = Bounds::new(point(px(10.), px(0.)), size(px(400.), px(20.)));
+        let position = |shape, start, end| {
+            FeatureMark {
+                index: 0,
+                range: ResidueRange::from_one_based(start, end).unwrap(),
+                shape,
+            }
+            .horizontal_bounds(bounds, axis)
+        };
+
+        assert_eq!(position(MarkShape::Site, 4, 4), px(358.5)..px(361.5));
+        assert_eq!(position(MarkShape::Bond, 1, 4), px(60.)..px(360.));
+        assert_eq!(position(MarkShape::Span, 2, 4), px(110.)..px(410.));
+    }
 }

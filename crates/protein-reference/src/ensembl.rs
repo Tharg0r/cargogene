@@ -1,9 +1,10 @@
+use crate::ensembl_cohort::EnsemblCohort;
 use crate::{
-    Client, CrossReference, Database, ENSEMBL, Error, Feature, FeatureGeometry, GenomicSegment,
+    Client, CrossReference, Database, Error, Feature, FeatureGeometry, GenomicSegment,
     ProteinHaplotype, ProteinHomolog, ProteinRecord, Provenance, TranscriptCodon,
     TranscriptContext, TranscriptExon, Translation, identifier, one_based_range, sequence_bytes,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -17,9 +18,103 @@ impl Client {
         accession: &str,
         cancel: &AtomicBool,
     ) -> Result<ProteinRecord, Error> {
+        let key = identifier(accession, "Ensembl")?;
+        self.with_ensembl_cohort(&format!("protein:{key}"), None, cancel, |cohort| {
+            cohort.lookup_ensembl(accession)
+        })
+    }
+
+    pub fn ensembl_transcript(
+        &self,
+        transcript_id: &str,
+        cancel: &AtomicBool,
+    ) -> Result<TranscriptContext, Error> {
+        self.ensembl_transcript_in_release(transcript_id, None, None, cancel)
+    }
+
+    pub fn ensembl_transcript_for_record(
+        &self,
+        record: &ProteinRecord,
+        cancel: &AtomicBool,
+    ) -> Result<TranscriptContext, Error> {
+        let id = record
+            .transcript_id
+            .as_deref()
+            .ok_or(Error::Data("This protein has no linked transcript."))?;
+        let release = (record.database == Database::Ensembl)
+            .then_some(record.provenance.release.as_deref())
+            .flatten();
+        let linked_record = (record.database == Database::UniProt).then_some(record);
+        self.ensembl_transcript_in_release(id, release, linked_record, cancel)
+    }
+
+    fn ensembl_transcript_in_release(
+        &self,
+        transcript_id: &str,
+        release: Option<&str>,
+        linked_record: Option<&ProteinRecord>,
+        cancel: &AtomicBool,
+    ) -> Result<TranscriptContext, Error> {
+        let key = identifier(transcript_id, "Ensembl")?;
+        self.with_ensembl_cohort(&format!("transcript:{key}"), release, cancel, |cohort| {
+            let mut context = cohort.ensembl_transcript(transcript_id)?;
+            if let Some(record) = linked_record {
+                cohort.verify_linked_peptide(&mut context, record)?;
+            }
+            Ok(context)
+        })
+    }
+
+    pub fn ensembl_haplotypes(
+        &self,
+        context: &TranscriptContext,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<ProteinHaplotype>, Provenance), Error> {
+        self.with_ensembl_cohort(
+            &format!("haplotypes:{}", context.id),
+            context.release(),
+            cancel,
+            |cohort| cohort.ensembl_haplotypes(context),
+        )
+    }
+
+    pub fn ensembl_homologs(
+        &self,
+        context: &TranscriptContext,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<ProteinHomolog>, Provenance), Error> {
+        self.with_ensembl_cohort(
+            &format!("homologs:{}", context.id),
+            context.release(),
+            cancel,
+            |cohort| cohort.ensembl_homologs(context),
+        )
+    }
+
+    pub fn ensembl_genomic_mapping(
+        &self,
+        record: &ProteinRecord,
+        residues: Range<usize>,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<GenomicSegment>, Provenance), Error> {
+        let key = format!(
+            "genomic:{}:{}..{}",
+            record.accession, residues.start, residues.end
+        );
+        self.with_ensembl_cohort(
+            &key,
+            record.provenance.release.as_deref(),
+            cancel,
+            |cohort| cohort.ensembl_genomic_mapping(record, residues.clone()),
+        )
+    }
+}
+
+impl EnsemblCohort<'_> {
+    fn lookup_ensembl(&self, accession: &str) -> Result<ProteinRecord, Error> {
         let requested = ensembl_id(accession)?;
         let path = format!("/lookup/id/{}", requested.stable);
-        let (lookup, info): (RawLookup, _) = self.ensembl_json(&path, cancel)?;
+        let (lookup, info): (RawLookup, _) = self.json(&path)?;
         let mut additional_provenance = vec![info];
         if !requested.applies_to(&lookup.id, lookup.version) {
             return Err(Error::Data(
@@ -33,7 +128,7 @@ impl Client {
             }
             Some("Transcript") => {
                 let (expanded, provenance): (RawLookup, _) =
-                    self.ensembl_json(&format!("{path}?expand=1"), cancel)?;
+                    self.json(&format!("{path}?expand=1"))?;
                 if expanded.id != lookup.id || expanded.version != lookup.version {
                     return Err(Error::Data("The requested transcript changed."));
                 }
@@ -48,10 +143,8 @@ impl Client {
             _ => return Err(Error::Identifier("Ensembl protein or transcript")),
         };
         let stable = ensembl_id(&translation.id)?;
-        let (peptide, provenance): (RawSequence, _) = self.ensembl_json(
-            &format!("/sequence/id/{}?type=protein", stable.stable),
-            cancel,
-        )?;
+        let (peptide, provenance): (RawSequence, _) =
+            self.json(&format!("/sequence/id/{}?type=protein", stable.stable))?;
         if !stable.applies_to(&peptide.id, peptide.version)
             || peptide
                 .version
@@ -86,19 +179,15 @@ impl Client {
             additional_provenance,
             warnings: Vec::new(),
         };
-        self.add_ensembl_features(&mut record, cancel)?;
-        self.add_ensembl_links(&mut record, cancel)?;
+        self.add_ensembl_features(&mut record)?;
+        self.add_ensembl_links(&mut record)?;
         Ok(record)
     }
 
-    pub fn ensembl_transcript(
-        &self,
-        transcript_id: &str,
-        cancel: &AtomicBool,
-    ) -> Result<TranscriptContext, Error> {
+    fn ensembl_transcript(&self, transcript_id: &str) -> Result<TranscriptContext, Error> {
         let id = ensembl_id(transcript_id)?;
         let (transcript, provenance): (RawLookup, _) =
-            self.ensembl_json(&format!("/lookup/id/{}?expand=1", id.stable), cancel)?;
+            self.json(&format!("/lookup/id/{}?expand=1", id.stable))?;
         if !id.applies_to(&transcript.id, transcript.version)
             || transcript.object_type.as_deref() != Some("Transcript")
         {
@@ -119,8 +208,9 @@ impl Client {
             translations: transcript.as_translation().into_iter().collect(),
             provenance: vec![provenance],
             warnings: Vec::new(),
+            verified_linked_peptide: None,
         };
-        self.add_transcript_sequences(&mut context, cancel)?;
+        self.add_transcript_sequences(&mut context)?;
         if let Some(cdna) = context.cdna.as_ref() {
             context.exons = transcript.project_exons(cdna.len()).unwrap_or_default();
             if !transcript.exons.is_empty() && context.exons.is_empty() {
@@ -139,8 +229,7 @@ impl Client {
         }
         if let Some(gene_id) = &context.gene_id {
             let gene = ensembl_id(gene_id)?;
-            let result = self
-                .ensembl_json::<RawLookup>(&format!("/lookup/id/{}?expand=1", gene.stable), cancel);
+            let result = self.json::<RawLookup>(&format!("/lookup/id/{}?expand=1", gene.stable));
             if let Some((result, provenance)) = optional(result, "Isoforms", &mut context.warnings)?
             {
                 if !gene.applies_to(&result.id, result.version) {
@@ -159,10 +248,38 @@ impl Client {
         Ok(context)
     }
 
-    pub fn ensembl_haplotypes(
+    fn verify_linked_peptide(
+        &self,
+        context: &mut TranscriptContext,
+        record: &ProteinRecord,
+    ) -> Result<(), Error> {
+        let Some(translation) = context.translation_for_cdna() else {
+            return Ok(());
+        };
+        let protein = ensembl_id(&translation.protein_id)?;
+        let result =
+            self.json::<RawSequence>(&format!("/sequence/id/{}?type=protein", protein.stable));
+        let Some((peptide, provenance)) =
+            optional(result, "Linked protein sequence", &mut context.warnings)?
+        else {
+            return Ok(());
+        };
+        if !protein.applies_to(&peptide.id, peptide.version)
+            || !record.matches_sequence(peptide.seq.as_bytes())
+        {
+            context.warnings.push(
+                "The UniProt sequence differs from the linked Ensembl translation.".to_owned(),
+            );
+            return Ok(());
+        }
+        context.verified_linked_peptide = Some(sequence_bytes(peptide.seq)?);
+        context.provenance.push(provenance);
+        Ok(())
+    }
+
+    fn ensembl_haplotypes(
         &self,
         context: &TranscriptContext,
-        cancel: &AtomicBool,
     ) -> Result<(Vec<ProteinHaplotype>, Provenance), Error> {
         let species = ensembl_species(context)?;
         let transcript = ensembl_id(&context.id)?;
@@ -170,7 +287,7 @@ impl Client {
             "/transcript_haplotypes/{species}/{}?sequence=1",
             transcript.stable
         );
-        let (response, provenance): (RawHaplotypes, _) = self.ensembl_json(&path, cancel)?;
+        let (response, provenance): (RawHaplotypes, _) = self.json(&path)?;
         let haplotypes = response
             .protein_haplotypes
             .into_iter()
@@ -179,10 +296,9 @@ impl Client {
         Ok((haplotypes, provenance))
     }
 
-    pub fn ensembl_homologs(
+    fn ensembl_homologs(
         &self,
         context: &TranscriptContext,
-        cancel: &AtomicBool,
     ) -> Result<(Vec<ProteinHomolog>, Provenance), Error> {
         let species = ensembl_species(context)?;
         let gene = ensembl_id(
@@ -192,7 +308,7 @@ impl Client {
                 .ok_or(Error::Data("This transcript has no gene identifier."))?,
         )?;
         let path = format!("/homology/id/{species}/{}?sequence=none", gene.stable);
-        let (response, provenance): (RawHomologyResponse, _) = self.ensembl_json(&path, cancel)?;
+        let (response, provenance): (RawHomologyResponse, _) = self.json(&path)?;
         let homologs = response
             .data
             .into_iter()
@@ -209,11 +325,10 @@ impl Client {
         Ok((homologs, provenance))
     }
 
-    pub fn ensembl_genomic_mapping(
+    fn ensembl_genomic_mapping(
         &self,
         record: &ProteinRecord,
         residues: Range<usize>,
-        cancel: &AtomicBool,
     ) -> Result<(Vec<GenomicSegment>, Provenance), Error> {
         if record.database != Database::Ensembl
             || residues.is_empty()
@@ -223,7 +338,7 @@ impl Client {
         }
         let id = ensembl_id(&record.accession)?;
         let (sequence, _): (RawSequence, _) =
-            self.ensembl_json(&format!("/sequence/id/{}?type=protein", id.stable), cancel)?;
+            self.json(&format!("/sequence/id/{}?type=protein", id.stable))?;
         if !id.applies_to(&sequence.id, sequence.version)
             || !record.matches_sequence(sequence.seq.as_bytes())
             || sequence
@@ -240,7 +355,7 @@ impl Client {
             residues.start + 1,
             residues.end
         );
-        let (mapping, provenance): (RawMappings, _) = self.ensembl_json(&url, cancel)?;
+        let (mapping, provenance): (RawMappings, _) = self.json(&url)?;
         let segments = mapping
             .mappings
             .into_iter()
@@ -249,11 +364,7 @@ impl Client {
         Ok((segments, provenance))
     }
 
-    fn add_ensembl_features(
-        &self,
-        record: &mut ProteinRecord,
-        cancel: &AtomicBool,
-    ) -> Result<(), Error> {
+    fn add_ensembl_features(&self, record: &mut ProteinRecord) -> Result<(), Error> {
         for (endpoint, label, track) in [
             (
                 "protein_feature",
@@ -268,7 +379,7 @@ impl Client {
                 "/overlap/translation/{}?feature={endpoint}",
                 record.accession
             );
-            let result = self.ensembl_json::<Vec<RawOverlap>>(&path, cancel);
+            let result = self.json::<Vec<RawOverlap>>(&path);
             if let Some((features, provenance)) = optional(result, label, &mut record.warnings)? {
                 let feature_provenance = Arc::new(provenance.clone());
                 let mut skipped = 0;
@@ -301,13 +412,8 @@ impl Client {
         Ok(())
     }
 
-    fn add_ensembl_links(
-        &self,
-        record: &mut ProteinRecord,
-        cancel: &AtomicBool,
-    ) -> Result<(), Error> {
-        let result =
-            self.ensembl_json::<Vec<RawLink>>(&format!("/xrefs/id/{}", record.accession), cancel);
+    fn add_ensembl_links(&self, record: &mut ProteinRecord) -> Result<(), Error> {
+        let result = self.json::<Vec<RawLink>>(&format!("/xrefs/id/{}", record.accession));
         if let Some((links, provenance)) =
             optional(result, "Cross-references", &mut record.warnings)?
         {
@@ -316,28 +422,13 @@ impl Client {
                 .extend(links.into_iter().filter_map(RawLink::into_reference));
             record.additional_provenance.push(provenance);
         }
-        let result = self.ensembl_json::<RawRelease>("/info/data", cancel);
-        if let Some((data, provenance)) =
-            optional(result, "Database release", &mut record.warnings)?
-        {
-            if data.releases.len() == 1 {
-                record.provenance.release = data.releases.first().map(u32::to_string);
-            }
-            record.additional_provenance.push(provenance);
-        }
         Ok(())
     }
 
-    fn add_transcript_sequences(
-        &self,
-        context: &mut TranscriptContext,
-        cancel: &AtomicBool,
-    ) -> Result<(), Error> {
+    fn add_transcript_sequences(&self, context: &mut TranscriptContext) -> Result<(), Error> {
         for (kind, output) in [("cdna", &mut context.cdna), ("cds", &mut context.cds)] {
-            let result = self.ensembl_json::<RawSequence>(
-                &format!("/sequence/id/{}?type={kind}", context.id),
-                cancel,
-            );
+            let result =
+                self.json::<RawSequence>(&format!("/sequence/id/{}?type={kind}", context.id));
             if let Some((sequence, provenance)) = optional(result, kind, &mut context.warnings)? {
                 if sequence.id != context.id || sequence.version != context.version {
                     return Err(Error::Data(
@@ -350,23 +441,23 @@ impl Client {
         }
         Ok(())
     }
-
-    fn ensembl_json<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        cancel: &AtomicBool,
-    ) -> Result<(T, Provenance), Error> {
-        let response = self.json(&format!("{ENSEMBL}{path}"), cancel)?;
-        Ok((serde_json::from_slice(&response.body)?, response.provenance))
-    }
 }
 
 impl TranscriptContext {
+    pub(crate) fn release(&self) -> Option<&str> {
+        self.provenance.first()?.release.as_deref()
+    }
+
+    fn translation_for_cdna(&self) -> Option<&Translation> {
+        self.translations.iter().find(|translation| {
+            ensembl_id(&translation.transcript_id)
+                .is_ok_and(|transcript| transcript.applies_to(&self.id, self.version))
+        })
+    }
+
     /// Project a residue of this transcript's verified translation to the CDS and cDNA.
     pub fn codon_at(&self, record: &ProteinRecord, residue: usize) -> Option<TranscriptCodon> {
-        if record.database != Database::Ensembl
-            || residue >= record.sequence.len()
-            || !record.sequence.iter().all(u8::is_ascii_alphabetic)
+        if residue >= record.sequence.len() || !record.sequence.iter().all(u8::is_ascii_alphabetic)
         {
             return None;
         }
@@ -375,20 +466,21 @@ impl TranscriptContext {
         if cds.len() != coding_length && cds.len() != coding_length.checked_add(3)? {
             return None;
         }
-        let applies = self.translations.iter().any(|translation| {
-            let Ok(protein) = ensembl_id(&translation.protein_id) else {
-                return false;
-            };
-            let Ok(transcript) = ensembl_id(&translation.transcript_id) else {
-                return false;
-            };
-            let version = record
-                .version
+        let applies = match record.database {
+            Database::Ensembl => {
+                let translation = self.translation_for_cdna()?;
+                let protein = ensembl_id(&translation.protein_id).ok()?;
+                let version = record
+                    .version
+                    .as_deref()
+                    .and_then(|value| value.parse().ok());
+                protein.applies_to(&record.accession, version)
+            }
+            Database::UniProt => self
+                .verified_linked_peptide
                 .as_deref()
-                .and_then(|value| value.parse().ok());
-            protein.applies_to(&record.accession, version)
-                && transcript.applies_to(&self.id, self.version)
-        });
+                .is_some_and(|peptide| record.matches_sequence(peptide)),
+        };
         if !applies {
             return None;
         }
@@ -407,7 +499,7 @@ impl TranscriptContext {
     }
 }
 
-fn ensembl_species(context: &TranscriptContext) -> Result<String, Error> {
+pub(crate) fn ensembl_species(context: &TranscriptContext) -> Result<String, Error> {
     let species = context
         .species
         .as_deref()
@@ -442,8 +534,8 @@ fn optional<T>(
     }
 }
 
-struct StableId {
-    stable: String,
+pub(crate) struct StableId {
+    pub(crate) stable: String,
     version: Option<u32>,
 }
 
@@ -456,7 +548,7 @@ impl StableId {
     }
 }
 
-fn ensembl_id(value: &str) -> Result<StableId, Error> {
+pub(crate) fn ensembl_id(value: &str) -> Result<StableId, Error> {
     let input = identifier(value, "Ensembl")?;
     let (stable, version) = match input.split_once('.') {
         Some((stable, version)) => (
@@ -743,11 +835,6 @@ impl RawLink {
 }
 
 #[derive(Deserialize)]
-struct RawRelease {
-    releases: Vec<u32>,
-}
-
-#[derive(Deserialize)]
 struct RawMappings {
     mappings: Vec<RawMapping>,
 }
@@ -897,7 +984,7 @@ mod tests {
 
     #[test]
     fn projects_codon_only_for_the_versioned_translation() {
-        let context = TranscriptContext {
+        let mut context = TranscriptContext {
             id: "ENST01".to_owned(),
             version: Some(4),
             gene_id: None,
@@ -916,6 +1003,7 @@ mod tests {
             }],
             provenance: Vec::new(),
             warnings: Vec::new(),
+            verified_linked_peptide: None,
         };
         let mut record = ProteinRecord {
             database: Database::Ensembl,
@@ -937,6 +1025,13 @@ mod tests {
         assert_eq!(codon.cdna, Some(5..8));
         assert_eq!(unique_subsequence(b"AAAA", b"AAA"), None);
         record.version = Some("1".to_owned());
+        assert!(context.codon_at(&record, 1).is_none());
+        record.database = Database::UniProt;
+        record.accession = "P00001".to_owned();
+        assert!(context.codon_at(&record, 1).is_none());
+        context.verified_linked_peptide = Some(b"MA".to_vec());
+        assert!(context.codon_at(&record, 1).is_some());
+        record.sequence[1] = b'V';
         assert!(context.codon_at(&record, 1).is_none());
     }
 

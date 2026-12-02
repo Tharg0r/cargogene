@@ -1,4 +1,7 @@
-use cargogene_protein::properties::{hydropathy, residue_pi, side_chain_charge};
+use cargogene_protein::{
+    peptide_segments,
+    properties::{hydropathy, residue_pi, side_chain_charge},
+};
 use std::{
     io::{self, Write},
     sync::{
@@ -72,6 +75,7 @@ pub struct ProfileSample {
     pub low: f64,
     pub high: f64,
     pub average: f64,
+    pub peptide_segment: Option<usize>,
     count: usize,
 }
 
@@ -91,7 +95,7 @@ pub fn profile(
     let mut lower = f64::INFINITY;
     let mut upper = f64::NEG_INFINITY;
     let mut bin = None;
-    values(symbols, parameters, cancel, |residue, value| {
+    values(symbols, parameters, cancel, |residue, segment, value| {
         let Some(value) = value else {
             return Ok(());
         };
@@ -103,6 +107,9 @@ pub fn profile(
                 sample.last = position;
                 sample.low = sample.low.min(value);
                 sample.high = sample.high.max(value);
+                if sample.peptide_segment != Some(segment) {
+                    sample.peptide_segment = None;
+                }
                 sample.count += 1;
                 sample.average += (value - sample.average) / sample.count as f64;
             }
@@ -114,6 +121,7 @@ pub fn profile(
                 low: value,
                 high: value,
                 average: value,
+                peptide_segment: Some(segment),
                 count: 1,
             });
         }
@@ -139,16 +147,19 @@ pub fn write_profile_csv(
     cancel: &AtomicBool,
     output: &mut impl Write,
 ) -> io::Result<()> {
-    writeln!(output, "residue,property,window,pH,value")?;
-    values(symbols, parameters, cancel, |residue, value| {
+    writeln!(output, "residue,peptide_segment,property,window,pH,value")?;
+    values(symbols, parameters, cancel, |residue, segment, value| {
         let position = offset + residue + 1;
         let name = parameters.property.label();
         let window = parameters.window;
         let ph = parameters.ph;
         if let Some(value) = value {
-            writeln!(output, "{position},{name},{window},{ph},{value:.8}")
+            writeln!(
+                output,
+                "{position},{segment},{name},{window},{ph},{value:.8}"
+            )
         } else {
-            writeln!(output, "{position},{name},{window},{ph},")
+            writeln!(output, "{position},{segment},{name},{window},{ph},")
         }
     })
 }
@@ -157,7 +168,7 @@ fn values(
     symbols: &[u8],
     parameters: ProfileParameters,
     cancel: &AtomicBool,
-    mut emit: impl FnMut(usize, Option<f64>) -> io::Result<()>,
+    mut emit: impl FnMut(usize, usize, Option<f64>) -> io::Result<()>,
 ) -> io::Result<()> {
     if !(1..=MAX_WINDOW).contains(&parameters.window)
         || parameters.window.is_multiple_of(2)
@@ -168,7 +179,26 @@ fn values(
             "Select an odd window and a valid pH.",
         ));
     }
+    let mut offset = 0;
     let mut pending = std::collections::VecDeque::with_capacity(parameters.window);
+    for (segment, part) in peptide_segments(symbols).enumerate() {
+        let count =
+            values_in_segment(part, parameters, cancel, &mut pending, |position, value| {
+                emit(offset + position, segment + 1, value)
+            })?;
+        offset += count;
+    }
+    Ok(())
+}
+
+fn values_in_segment(
+    symbols: &[u8],
+    parameters: ProfileParameters,
+    cancel: &AtomicBool,
+    pending: &mut std::collections::VecDeque<Option<f64>>,
+    mut emit: impl FnMut(usize, Option<f64>) -> io::Result<()>,
+) -> io::Result<usize> {
+    pending.clear();
     let mut residues = symbols.iter().copied().filter(|&symbol| is_residue(symbol));
     let radius = parameters.window / 2;
     let mut sum = 0.0;
@@ -209,7 +239,7 @@ fn values(
         }
         position += 1;
     }
-    Ok(())
+    Ok(position)
 }
 
 fn is_residue(symbol: u8) -> bool {
@@ -231,7 +261,7 @@ mod tests {
                 window: 3,
             },
             &AtomicBool::new(false),
-            |_, value| {
+            |_, _, value| {
                 observed.push(value);
                 Ok(())
             },
@@ -243,5 +273,25 @@ mod tests {
         assert_eq!(&observed[2..5], &[None, None, None]);
         assert!((observed[5].unwrap() - 3.4).abs() < 1e-10);
         assert!((observed[6].unwrap() - 3.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn windows_do_not_cross_internal_stops() {
+        let profile = profile(
+            b"DDD*VVV",
+            0,
+            ProfileParameters {
+                property: Property::Hydropathy,
+                ph: 7.0,
+                window: 3,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let boundary = &profile.samples[2..4];
+        assert_eq!(boundary[0].peptide_segment, Some(1));
+        assert_eq!(boundary[1].peptide_segment, Some(2));
+        assert!((boundary[0].average + 3.5).abs() < 1e-10);
+        assert!((boundary[1].average - 4.2).abs() < 1e-10);
     }
 }

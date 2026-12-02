@@ -15,9 +15,7 @@ use gpui::{
     prelude::FluentBuilder,
     *,
 };
-use render::{
-    ATOM_DISPLAY_LIMIT, AtomAddress, Camera, DisplayOptions, Frame, Representation, atom,
-};
+use render::{AtomAddress, Camera, DisplayOptions, Frame, Representation, atom};
 use std::{
     cell::RefCell,
     ops::Range,
@@ -30,7 +28,7 @@ use std::{
 
 const CANVAS_BG: u32 = 0x18272e;
 
-pub(crate) struct StructurePick(pub usize);
+pub(crate) struct StructurePick(pub Option<usize>);
 
 pub(crate) struct StructureView {
     structure: Arc<Structure>,
@@ -136,22 +134,19 @@ impl StructureView {
         }
     }
 
-    pub(crate) fn set_reference(
-        &mut self,
-        reference: Arc<[u8]>,
-        verified_range: Option<Range<usize>>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.reference == reference && self.verified_range == verified_range {
-            return;
+    fn available_pae(&self) -> Option<&Arc<Pae>> {
+        if self.assembly.is_none() && self.model == self.structure.model_numbers().next() {
+            self.pae.as_ref()
+        } else {
+            None
         }
-        self.reference = reference;
-        self.verified_range = verified_range;
-        self.display.selection = None;
-        self.load(cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        if self.available_pae().is_none() {
+            self.show_pae = false;
+            self.pae_panel = pae::Panel::default();
+        }
         let Some(model) = self.model else {
             return;
         };
@@ -281,7 +276,12 @@ impl StructureView {
     }
 
     fn focus_selection(&mut self, cx: &mut Context<Self>) {
-        if let (Some(scene), Some(map), Some(range)) =
+        if let (Some(scene), Some(address)) = (&self.scene, self.display.selected_atom) {
+            let residue = &scene.chains[address.chain].residues[address.residue];
+            self.display
+                .camera
+                .fit(residue.atoms.iter().map(|atom| atom.position));
+        } else if let (Some(scene), Some(map), Some(range)) =
             (&self.scene, &self.map, &self.display.selection)
         {
             let chain = self.display.selected_chain;
@@ -301,11 +301,6 @@ impl StructureView {
                         .flat_map(|(_, item)| item.atoms.iter().map(|atom| atom.position))
                 });
             self.display.camera.fit(atoms);
-        } else if let (Some(scene), Some(address)) = (&self.scene, self.display.selected_atom) {
-            let residue = &scene.chains[address.chain].residues[address.residue];
-            self.display
-                .camera
-                .fit(residue.atoms.iter().map(|atom| atom.position));
         }
         cx.notify();
     }
@@ -335,10 +330,8 @@ impl StructureView {
             .map
             .as_ref()
             .and_then(|map| map.sequence_offset(picked.chain, picked.residue));
-        if let Some(offset) = map {
-            self.display.selection = Some(offset..offset + 1);
-            cx.emit(StructurePick(offset));
-        }
+        self.display.selection = map.map(|offset| offset..offset + 1);
+        cx.emit(StructurePick(map));
         self.closest_contact = None;
         let refresh = self.refresh;
         let picked_atom = atom(&scene, picked).position;
@@ -588,12 +581,18 @@ impl StructureView {
                         let water = self.display.water;
                         let confidence = self.display.confidence;
                         let measuring = self.measuring;
+                        let can_snapshot = !self.show_pae && self.scene.is_some();
                         move |menu, _, _| {
                             let mut menu = menu;
                             for (label, checked, present, key) in [
                                 ("Ligands", options, true, 0),
                                 ("Water", water, true, 1),
-                                ("Color by pLDDT", confidence, has_confidence, 2),
+                                (
+                                    "Color by pLDDT",
+                                    confidence,
+                                    has_confidence || confidence,
+                                    2,
+                                ),
                                 ("Measure distance", measuring, true, 3),
                             ] {
                                 if !present {
@@ -605,13 +604,14 @@ impl StructureView {
                                         move |_, _, cx| {
                                             let _ = view.update(cx, |this, cx| {
                                                 match key {
-                                                    0 => {
-                                                        this.display.ligands =
-                                                            !this.display.ligands;
-                                                        this.load_surface(cx);
-                                                    }
-                                                    1 => {
-                                                        this.display.water = !this.display.water;
+                                                    0 | 1 => {
+                                                        if key == 0 {
+                                                            this.display.ligands =
+                                                                !this.display.ligands;
+                                                        } else {
+                                                            this.display.water =
+                                                                !this.display.water;
+                                                        }
                                                         this.frame.borrow_mut().take();
                                                         this.clear_pick();
                                                         this.load_surface(cx);
@@ -630,6 +630,9 @@ impl StructureView {
                                         },
                                     ));
                             }
+                            if !can_snapshot {
+                                return menu;
+                            }
                             let view = entity.clone();
                             menu.separator().item(
                                 PopupMenuItem::new("Save SVG snapshot…").on_click(
@@ -641,7 +644,7 @@ impl StructureView {
                         }
                     }),
             )
-            .when(self.pae.is_some(), |this| {
+            .when(self.available_pae().is_some(), |this| {
                 this.child(
                     Button::new("structure-pae")
                         .ghost()
@@ -817,9 +820,8 @@ impl StructureView {
                             .when(selected, |button| button.primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.display.selection = Some(offset..offset + 1);
-                                this.display.selected_atom = None;
-                                this.closest_contact = None;
-                                cx.emit(StructurePick(offset));
+                                this.clear_pick();
+                                cx.emit(StructurePick(Some(offset)));
                                 cx.notify();
                             }))
                     }),
@@ -906,24 +908,10 @@ impl Render for StructureView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scene = self.scene.clone();
         let map = self.map.clone();
-        let atlas = self.pae.clone();
+        let atlas = self.available_pae().cloned();
         let rendered = if let Some(pae) = atlas.filter(|_| self.show_pae) {
             pae::panel(pae, &self.pae_panel, cx).into_any_element()
         } else if let (Some(scene), Some(map)) = (scene, map) {
-            let atom_count = scene
-                .chains
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| self.display.selected_chain.is_none_or(|id| id == *index))
-                .flat_map(|(_, chain)| &chain.residues)
-                .filter(|residue| {
-                    (!residue.is_ligand || self.display.ligands)
-                        && (!residue.is_water || self.display.water)
-                        && (!self.display.representation.uses_trace()
-                            || residue.amino_acid.is_none())
-                })
-                .map(|residue| residue.atoms.len())
-                .sum::<usize>();
             if self.display.representation == Representation::Surface
                 && self.surface.as_ref().is_none_or(|value| value.is_err())
             {
@@ -941,17 +929,14 @@ impl Render for StructureView {
                     .text_color(cx.theme().muted_foreground)
                     .child(message)
                     .into_any_element()
-            } else if atom_count > ATOM_DISPLAY_LIMIT
-                && !self.display.representation.uses_trace()
-                && self.display.representation != Representation::Surface
-            {
+            } else if self.display.atoms_exceed_limit(&scene) {
                 div()
                     .flex_1()
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Select a chain to view individual atoms.")
+                    .child("The view has too many individual atoms. Select a chain or hide ligands or water.")
                     .into_any_element()
             } else {
                 self.scene_panel(scene, map, cx).into_any_element()

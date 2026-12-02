@@ -10,7 +10,7 @@ use gpui::{
     px, size, uniform_list,
 };
 
-use super::{Editor, ProteinViewer, ResidueColor, features::axis_row};
+use super::{EditTarget, ProteinViewer, ResidueColor, features::axis_row};
 
 const ROW: Pixels = px(29.);
 const LABEL: Pixels = px(60.);
@@ -113,12 +113,12 @@ impl ProteinViewer {
                         )
                         .selected(self.show_display),
                     )
-                    .when(self.selection.is_some(), |this| {
+                    .when_some(self.selection, |this, selection| {
                         this.child(self.button(
                             "protein-edit-selection",
                             "Replace…",
-                            cx.listener(|this, _, window, cx| {
-                                this.begin_edit(Editor::Sequence, window, cx);
+                            cx.listener(move |this, _, window, cx| {
+                                this.begin_edit(EditTarget::Replace(selection), window, cx);
                             }),
                         ))
                     })
@@ -313,7 +313,7 @@ impl ProteinViewer {
             ))
             .child(self.button(
                 "protein-find-submit",
-                "Find",
+                "Search",
                 cx.listener(|this, _, _, cx| this.start_find(cx)),
             ))
             .when(self.matches.len() > 1, |this| {
