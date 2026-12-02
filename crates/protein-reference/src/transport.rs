@@ -18,7 +18,7 @@ use std::{
 use tokio::{runtime::Runtime, time};
 use url::Url;
 
-const CACHE_LIFETIME: Duration = Duration::from_secs(86_400);
+pub(crate) const CACHE_LIFETIME: Duration = Duration::from_secs(86_400);
 const CACHE_HEADER_LIMIT: u64 = 8_192;
 const CACHE_SIZE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
@@ -93,14 +93,7 @@ impl Transport {
             return cached.ok_or(Error::Data("The cached record is unavailable."));
         }
 
-        let result = self.runtime.block_on(async {
-            let request = time::timeout(RESPONSE_TIMEOUT, self.download(url, accept, limit));
-            match select(Box::pin(wait_for_cancel(cancel)), Box::pin(request)).await {
-                Either::Left(((), _)) => Err(Error::Canceled),
-                Either::Right((result, _)) => result.map_err(|_| Error::Timeout)?,
-            }
-        });
-        check_cancel(cancel)?;
+        let result = self.request(url, accept, limit, RESPONSE_TIMEOUT, false, cancel);
         match result {
             Ok(response) => {
                 let _ = write_cache(&path, &response);
@@ -113,11 +106,65 @@ impl Transport {
         }
     }
 
+    pub(crate) fn download_fresh(
+        &self,
+        address: &str,
+        accept: Accept,
+        limit: usize,
+        timeout: Option<Duration>,
+        cancel: &AtomicBool,
+    ) -> Result<Response, Error> {
+        self.request(
+            public_url(address)?,
+            accept,
+            limit,
+            timeout.unwrap_or(RESPONSE_TIMEOUT),
+            true,
+            cancel,
+        )
+    }
+
+    pub(crate) fn read_scoped(&self, scope: &str, address: &str, limit: usize) -> Option<Response> {
+        let path = self
+            .cache
+            .join(digest(format!("{scope} {address}").as_bytes()));
+        read_cache(&path, limit).ok()
+    }
+
+    pub(crate) fn store_scoped(&self, scope: &str, address: &str, response: &Response) -> bool {
+        let path = self
+            .cache
+            .join(digest(format!("{scope} {address}").as_bytes()));
+        write_cache(&path, response).is_ok()
+    }
+
+    fn request(
+        &self,
+        url: Url,
+        accept: Accept,
+        limit: usize,
+        timeout: Duration,
+        refresh: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Response, Error> {
+        check_cancel(cancel)?;
+        let result = self.runtime.block_on(async {
+            let request = time::timeout(timeout, self.download(url, accept, limit, refresh));
+            match select(Box::pin(wait_for_cancel(cancel)), Box::pin(request)).await {
+                Either::Left(((), _)) => Err(Error::Canceled),
+                Either::Right((result, _)) => result.map_err(|_| Error::Timeout)?,
+            }
+        });
+        check_cancel(cancel)?;
+        result
+    }
+
     async fn download(
         &self,
         mut url: Url,
         accept: Accept,
         limit: usize,
+        refresh: bool,
     ) -> Result<Response, Error> {
         for redirects in 0..=MAX_REDIRECTS {
             let mut request = Request::get(url.as_str())
@@ -128,6 +175,9 @@ impl Transport {
                 .header(header::ACCEPT, accept.mime());
             if matches!(accept, Accept::Json) {
                 request = request.header(header::CONTENT_TYPE, "application/json");
+            }
+            if refresh {
+                request = request.header(header::CACHE_CONTROL, "no-cache");
             }
             let request = request.body(Empty::new()).map_err(|_| Error::Address)?;
             let response = self.http.request(request).await.map_err(network_error)?;
@@ -216,7 +266,7 @@ pub(crate) fn public_url(address: &str) -> Result<Url, Error> {
     Ok(url)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Canceled);
     }
@@ -238,7 +288,7 @@ fn network_error(error: impl std::error::Error) -> Error {
     Error::Network(message)
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut result = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -248,7 +298,7 @@ fn digest(bytes: &[u8]) -> String {
     result
 }
 
-fn unix_time() -> u64 {
+pub(crate) fn unix_time() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

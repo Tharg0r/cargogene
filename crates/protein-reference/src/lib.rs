@@ -2,6 +2,7 @@
 
 mod domain;
 mod ensembl;
+mod ensembl_cohort;
 mod interpro;
 mod transport;
 mod uniprot;
@@ -249,6 +250,10 @@ pub enum Error {
     Address,
     #[error("The database returned invalid data. {0}")]
     Data(&'static str),
+    #[error("The Ensembl release changed. Retrieve the entry again.")]
+    ReleaseChanged,
+    #[error("This Ensembl result is unavailable in the offline cache.")]
+    OfflineMiss,
     #[error("The database returned invalid JSON. {0}")]
     Json(#[from] serde_json::Error),
     #[error("The download failed. {0}")]
