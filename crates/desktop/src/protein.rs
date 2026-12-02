@@ -227,18 +227,7 @@ impl ProteinViewer {
         {
             return false;
         }
-        let length = updated.sequence.len();
-        let count_before = updated.features.len();
-        for feature in features {
-            let in_bounds = feature
-                .location
-                .bounds()
-                .is_none_or(|range| range.end() <= length);
-            if in_bounds && !updated.features.contains(&feature) {
-                updated.features.push(feature);
-            }
-        }
-        if updated.features.len() != count_before {
+        if updated.add_features(features) > 0 {
             self.replace_record(updated, cx);
         }
         true
@@ -396,14 +385,48 @@ impl ProteinViewer {
         let Some(range) = self.selection else {
             return;
         };
-        let Some(symbols) = record.sequence.slice(range) else {
-            return;
-        };
-        if let Ok(sequence) = ProteinSequence::new(symbols) {
-            let mut derived = ProteinRecord::new(format!("{} {range}", record.name), sequence);
-            derived.description = Some(format!("Residues {range} of {}.", record.name));
-            cx.emit(ProteinViewerEvent::Extracted(derived));
+        if let Some(fragment) = record.extract(range) {
+            cx.emit(ProteinViewerEvent::Extracted(fragment));
         }
+    }
+
+    fn fragment_provenance(&self, cx: &Context<Self>) -> Div {
+        let Some(provenance) = self
+            .active_record()
+            .and_then(|record| record.fragment.as_ref())
+        else {
+            return div();
+        };
+        let source = if let Some(source) = &provenance.original_source {
+            format!("Original source {} {}", source.database, source.accession)
+        } else if let Some(accession) = &provenance.original_accession {
+            format!("Original accession {accession}")
+        } else {
+            format!("Extracted from {}", provenance.parent_name)
+        };
+        let omitted = provenance.omitted;
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(source)
+            .when(omitted.total() != 0, |this| {
+                let reasons = [
+                    (omitted.outside, "outside the selection"),
+                    (omitted.partial, "partly selected"),
+                    (omitted.unmapped, "unmapped"),
+                    (omitted.stale, "stale"),
+                ]
+                .into_iter()
+                .filter(|(count, _)| *count != 0)
+                .map(|(count, reason)| format!("{count} {reason}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+                this.child(format!("Omitted features · {reasons}"))
+            })
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -650,6 +673,7 @@ impl Render for ProteinViewer {
             .min_h_0()
             .gap(px(6.))
             .child(self.render_records(cx))
+            .child(self.fragment_provenance(cx))
             .child(match self.pane {
                 ProteinPane::Sequence => self.sequence_pane(window, cx),
                 ProteinPane::Features => self.features_pane(cx),

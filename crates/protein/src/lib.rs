@@ -1,10 +1,12 @@
 //! Protein sequences, residue coordinates, and annotations.
 
 mod edits;
+mod extraction;
 pub mod properties;
 mod search;
 
 pub use edits::ProteinEditError;
+pub use extraction::{FragmentProvenance, OmittedFeatures};
 pub use search::{ProteinSearch, SearchMode};
 
 use std::{fmt, ops::Range, sync::Arc};
@@ -215,6 +217,7 @@ pub struct ProteinRecord {
     pub features: Vec<ProteinFeature>,
     pub accession: Option<String>,
     pub source: Option<SourceReference>,
+    pub fragment: Option<FragmentProvenance>,
 }
 
 impl ProteinRecord {
@@ -226,6 +229,7 @@ impl ProteinRecord {
             features: Vec::new(),
             accession: None,
             source: None,
+            fragment: None,
         }
     }
 
